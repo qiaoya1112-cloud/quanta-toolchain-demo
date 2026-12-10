@@ -461,6 +461,8 @@ window.createPostTrainingQualityWorkspace = (options = {}) => {
       return chips?`${chips}<span class="ptq-reasons-clear" data-action="clear-reasons" role="button" aria-label="清空全部原因" title="清空全部原因">×</span>`:'<span class="ptq-reason-empty">请选择原因</span>';
     }
     render(){
+      const reasonSearch = this.querySelector('.ptq-reason-menu .wb-option-search');
+      const errorSearch = this.querySelector('.ptq-review-error-menu .wb-option-search');
       const item=selected();
       if(!item){this.innerHTML=`<section class="ptq-editor card"><div class="ptq-empty"><b>尚未记录问题片段</b><span>在时间轴刻度拖拽创建片段，或设置起止时间后点击添加。</span></div></section>${this.ruleDialog()}`;return;}
       const ordered=sortSegments(state.segments),globalIndex=ordered.findIndex(candidate=>candidate.id===item.id);
@@ -477,6 +479,8 @@ window.createPostTrainingQualityWorkspace = (options = {}) => {
         <div class="ptq-editor-fields-row"><div class="ptq-conclusion-switch" aria-label="片段结论"><label class="is-mistake${item.conclusion==='mistake'?' is-active':''}"><input type="radio" name="${domPrefix}-conclusion" data-field="conclusion" value="mistake" ${item.conclusion==='mistake'?'checked':''} ${state.submitted?'disabled':''}>失误</label><label class="is-rejected${item.conclusion==='rejected'?' is-active':''}"><input type="radio" name="${domPrefix}-conclusion" data-field="conclusion" value="rejected" ${item.conclusion==='rejected'?'checked':''} ${state.submitted?'disabled':''}>不合格</label></div><span class="ptq-reason-label">失误描述</span><div class="ptq-reason-select"><button class="ptq-reason-trigger" type="button" data-action="toggle-reasons" aria-expanded="${this.reasonsOpen}" ${state.submitted?'disabled':''}><span class="ptq-selected-reasons" aria-label="已选原因">${this.reasonChips(item)}</span><img src="/static/annotation_workbench/assets/icon-chevron.svg" alt=""></button>${menu}</div></div>
         <div class="ptq-editor-lower"><label><span>错误原因</span><div class="ptq-review-error-select"><button type="button" data-action="toggle-review-error" aria-expanded="${this.reviewErrorOpen}" ${state.submitted?'disabled':''}><span>${escape(reviewTrigger)}</span><img src="/static/annotation_workbench/assets/icon-chevron.svg" alt=""></button>${reviewMenu}</div></label></div>
       </section>${this.ruleDialog()}`;
+      window.workbenchOptionSearch.restore(this.querySelector('.ptq-reason-menu'), 'section label', reasonSearch, 'span', 'section');
+      window.workbenchOptionSearch.restore(this.querySelector('.ptq-review-error-menu'), '[data-review-error]', errorSearch);
       options.decorateWorkspace?.(this, item, state);
     }
     ruleDialog(){return `<dialog id="${domPrefix}RuleDialog" class="ptq-dialog"><header><div><h2>${label}采集质检规则</h2><p>${RULE.name} · ${RULE.id} · ${RULE.version}</p></div><button type="button" onclick="this.closest('dialog').close()" aria-label="关闭">×</button></header><div class="ptq-rule-body"><section><h3>失误标准</h3>${RULE.mistake.map(item=>`<article><b>${escape(item.name)}</b><p>${escape(item.detail)}</p></article>`).join('')}</section><section><h3>不合格标准</h3>${RULE.rejected.map(item=>`<article><b>${escape(item.name)}</b><p>${escape(item.detail)}</p></article>`).join('')}</section><div class="ptq-fixed-rule"><b>固定汇总规则</b><p>无问题片段为合格；只有失误片段为失误；存在任意不合格片段为不合格。</p></div></div></dialog>`;}

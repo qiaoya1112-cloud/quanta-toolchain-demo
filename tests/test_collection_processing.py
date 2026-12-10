@@ -42,6 +42,52 @@ class ProcessingTests(unittest.TestCase):
     def action(self, job, action):
         return self.client.post(processing.API + '/tasks/' + job['id'] + '/action', json=dict(action=action, revision=job['revision']))
 
+    def test_supplier_collection_list_with_other_suppliers_processing(self):
+        job=self.create().json['task']
+        self.action(job, 'publish')
+        self.app.secret_key='test-key'
+        with self.client.session_transaction() as session:
+            session['s028_role']='supplier'
+            session['s028_supplier']='03'
+        response=self.client.get(collection.API+'/tasks')
+        self.assertEqual(response.status_code, 200)
+        self.assertTrue(all(t.get('supplier_id')=='03' for t in response.json['tasks']))
+
+    def test_annotation_handoff_and_result_inheritance(self):
+        from collection_processing_scope import current_business_position
+        config = {'质检': {}, '标注': {'标注': {'rule': '通用动作标注规则 v3', 'assignments': [{'type': 'user_group', 'target': '标注组'}]}}}
+        body = self.body(stages={'质检': '自动质检', '标注': '人工标注'}, configs=config,
+                         annotation_conclusions=['合格', '失误'])
+        created = self.create(body).json['task']
+        job = self.action(created, 'publish').json['task']
+        member = job['records'][0]
+        member['stages']['质检'] = 'completed'
+        member['results'] = {'质检': {'conclusion': '不合格'}}
+        self.assertFalse(processing.annotation_allowed(job, member))
+        self.assertEqual(('', '-'), current_business_position(job, member))
+        member['results']['质检']['conclusion'] = '失误'
+        self.assertTrue(processing.annotation_allowed(job, member))
+        self.assertEqual('标注', current_business_position(job, member)[0])
+        with self.app.app_context(), collection.database() as conn, conn:
+            previous = processing.get_job(conn, job['id'])
+            previous['records'][0].update(stages={'质检':'completed','标注':'completed'},
+                results={'质检':{'conclusion':'合格'}, '标注':{'labels':['杯子']}})
+            processing.save_job(conn, previous)
+        version = job['id'] + ':' + str(job['revision'])
+        config['标注']['标注']['result_inheritance'] = {'enabled':True,'version':version}
+        target = self.create(body)
+        self.assertEqual(201, target.status_code, target.json)
+        published = self.action(target.json['task'], 'publish').json['task']
+        record = next(r for r in published['records'] if r['id'] == member['id'])
+        self.assertEqual(['杯子'], record['node_inputs']['标注']['result']['labels'])
+        self.assertEqual('pending', record['stages']['标注'])
+        self.assertEqual(version, record['node_inputs']['标注']['version'])
+        config['标注']['标注']['result_inheritance']['version'] = 'unknown'
+        self.assertEqual(422, self.create(body).status_code)
+        for values in ([], ['未知'], ['合格','合格'], '合格'):
+            body['annotation_conclusions'] = values
+            self.assertEqual(422, self.create(body).status_code)
+
     def test_draft_zero_membership_and_publish(self):
         response = self.create()
         self.assertEqual(201, response.status_code)
@@ -54,6 +100,20 @@ class ProcessingTests(unittest.TestCase):
         self.assertEqual(self.task['metrics']['uploaded'], published['selected_count'])
         self.assertEqual(0, published['new_count'])
         self.assertTrue(all(r['stages']['质检'] == 'pending' for r in published['records']))
+
+    def test_scoped_records_expose_canonical_stage_state_and_quality(self):
+        job = self.action(self.create().json['task'], 'publish').json['task']
+        with self.app.app_context(), collection.database() as conn, conn:
+            saved = processing.get_job(conn, job['id'])
+            saved['records'][0].update(stages={'质检': 'completed'}, results={'质检': {'conclusion': '不合格'}})
+            saved['records'][1].update(stages={'质检': 'processing'})
+            processing.save_job(conn, saved)
+        jobs = self.client.get(processing.API + '/tasks', query_string={'collection': self.task['id']}).json['tasks']
+        scoped = next(item for item in jobs if item['id'] == job['id'])['scope_records']
+        self.assertEqual({'质检': 'completed'}, scoped[0]['stages'])
+        self.assertEqual('不合格', scoped[0]['quality'])
+        self.assertEqual({'质检': 'processing'}, scoped[1]['stages'])
+        self.assertEqual({'质检': 'pending'}, scoped[2]['stages'])
 
     def test_original_data_page_uses_membership_not_candidates(self):
         from data_platform_refactor import render_task_detail

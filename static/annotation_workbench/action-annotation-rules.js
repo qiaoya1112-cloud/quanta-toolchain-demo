@@ -149,14 +149,13 @@
     function renderRules() {
       const data = editor._actionData[editor._index - 1];
       const visible = new Set(availableDescriptions(data.elements));
-      descriptions.querySelectorAll('[data-multi-option]').forEach(option => { option.hidden = !visible.has(option.dataset.multiOption); });
-      elements.querySelectorAll('.action-element-group').forEach(group => { group.hidden = false; });
+      descriptions.querySelectorAll('[data-multi-option]').forEach(option => { option.toggleAttribute('data-option-unavailable', !visible.has(option.dataset.multiOption)); });
       elements.querySelectorAll('[data-element-option-type]').forEach(option => { option.disabled = false; });
       descriptions._renderValue();
       const result = validate(data);
       for (const select of [elements, descriptions]) select._trigger.title = result.message;
-      if (!elements._popover.hidden) elements._positionPopover();
-      if (!descriptions._popover.hidden) descriptions._positionPopover();
+      elements._search.filter();
+      descriptions._search.filter();
     }
     const setSegment = editor._setSeveritySegment.bind(editor);
     editor._setSeveritySegment = (...args) => { setSegment(...args); renderRules(); };

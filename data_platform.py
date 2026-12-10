@@ -7443,6 +7443,8 @@ def pipelines():
 WF_CANVAS_JS = r"""
 (function(){
   var NODES = __NODES__, EDGES = __EDGES__, FRAMES = __FRAMES__;
+  var wfInheritanceKey='quanta.workflow.inheritance:'+location.pathname;
+  try{var wfInheritanceSaved=JSON.parse(localStorage.getItem(wfInheritanceKey)||'{}');NODES.forEach(function(node){if(Object.prototype.hasOwnProperty.call(wfInheritanceSaved,node.id))node.resultInheritance=wfInheritanceSaved[node.id];});}catch(e){}
   var seq = NODES.length;
   var W = 240, NODE_H = 104, DEF_H = NODE_H, CONDITION_H = 180, TERM_W = 76, TERM_H = 40;
   var canvas = document.getElementById('wfCanvas');
@@ -7923,6 +7925,8 @@ WF_CANVAS_JS = r"""
     var visible=!type||type.value!=='作业';
     if(label) label.style.display=visible?'':'none';
     if(holder) holder.style.display=visible?'':'none';
+    var inheritance=document.getElementById('wfhResultInheritanceWrap');
+    if(inheritance) inheritance.style.display=visible?'none':'';
     var rejectConfig=document.querySelector('#wfHumanConfig .wf-operation-reject');
     if(rejectConfig) rejectConfig.style.display=visible?'':'none';
   }
@@ -8107,6 +8111,7 @@ WF_CANVAS_JS = r"""
       document.getElementById('wfhDesc').value=n.desc||'';
       renderWorkbenchOptions(n);
       document.getElementById('wfhWorkbenchType').value=n.workbenchStatus||n.workbenchType||'作业';
+      document.getElementById('wfhResultInheritance').value=n.resultInheritance||'none';
       wfRefreshWorkbenchActions();
       renderWorkbenchModuleConfig(n);
       var assigneeMode=n.assigneeMode||'task_custom';
@@ -8294,6 +8299,8 @@ WF_CANVAS_JS = r"""
       n.workbench=document.getElementById('wfhWorkbench').value;
       n.workbenchStatus=document.getElementById('wfhWorkbenchType').value;
       n.workbenchType=n.workbenchStatus;
+      n.resultInheritance=n.workbenchStatus==='作业'?document.getElementById('wfhResultInheritance').value:'none';
+      try{var savedInheritance=JSON.parse(localStorage.getItem(wfInheritanceKey)||'{}');savedInheritance[n.id]=n.resultInheritance;localStorage.setItem(wfInheritanceKey,JSON.stringify(savedInheritance));}catch(e){}
       n.workbenchModules={};
       document.querySelectorAll('#wfhModuleConfigRows tr').forEach(function(row){
         var canEdit=row.dataset.module!=='日志'&&row.dataset.module!=='基础信息'&&row.querySelector('.wf-module-edit').checked;
@@ -8690,6 +8697,7 @@ def _processing_canvas_payload(pl):
             "businessStage": pl.get("business_stage", "通用"),
             "workbench": node.get("workbench"),
             "workbenchStatus": node.get("workbench_status", "作业"),
+            "resultInheritance": node.get("result_inheritance", "none"),
             "workbenchModules": node.get("workbench_modules", {}),
             "userGroups": node.get("user_groups", []),
             "assigneeType": node.get("assignee_type", "supplier"),
@@ -9096,6 +9104,7 @@ def pipeline_editor(pid):
               <label><span class="wf-human-label">工作台</span><select id="wfhWorkbench" class="wf-edit-field"></select></label>
               <label><span class="wf-human-label">状态</span><select id="wfhWorkbenchType" class="wf-edit-field" onchange="wfRefreshWorkbenchActions()"><option value="作业">作业</option><option value="审核">审核</option></select></label>
             </div>
+            <div id="wfhResultInheritanceWrap" style="margin-top:12px;"><label><span class="wf-human-label">继承规则</span><select id="wfhResultInheritance" class="wf-edit-field"><option value="none">不允许继承</option><option value="inherit">允许继承</option></select></label></div>
             <div class="wf-human-label" style="margin-top:12px;">模块配置</div>
             <div class="wf-module-config-table-wrap"><table class="wf-module-config-table"><thead><tr><th>模块</th><th>可查看</th><th>可编辑</th></tr></thead><tbody id="wfhModuleConfigRows"></tbody></table></div>
             <div id="wfhAllowedActionsLabel" class="wf-human-label" style="margin-top:12px;">可用操作</div>

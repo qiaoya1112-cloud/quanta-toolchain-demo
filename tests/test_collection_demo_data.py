@@ -44,7 +44,7 @@ class DemoSeedTests(unittest.TestCase):
 
     def test_auto_seed_upgrades_existing_database_preserving_user_task(self):
         client = self.app.test_client()
-        manual = client.post(collection.API + '/tasks', json=dict(name='保留已有任务', source='udas',
+        manual = client.post(collection.API + '/tasks', json=dict(name='保留已有任务', source='robot', mode='NORMAL',
                              project='a', description='保留内容')).json['task']
         self.app.testing = False
         self.assertEqual(5, len(client.get(processing.API + '/tasks').json['tasks']))
@@ -61,7 +61,7 @@ class DemoSeedTests(unittest.TestCase):
 
     def test_seed_preserves_manual_task_and_is_repeatable(self):
         client = self.app.test_client()
-        manual = client.post(collection.API+'/tasks', json=dict(name='用户手动创建', source='udas',
+        manual = client.post(collection.API+'/tasks', json=dict(name='用户手动创建', source='robot', mode='NORMAL',
                              project='a', description='保留内容')).json['task']
         result = self.app.test_cli_runner().invoke(args=['seed-collection-demo'])
         self.assertEqual(0, result.exit_code, result.output)

@@ -5,6 +5,9 @@ demo state lives in the browser's localStorage and can be reset from the page.
 """
 
 import json
+from flask import current_app, has_request_context, request
+
+from agent_collection import MODE as AGENT_MODE
 
 
 S026_MOCK_DATA = {
@@ -194,13 +197,56 @@ def _render_page(
     header_lead="",
 ):
     tab_key = instruction_section if mode == "instructions" else ("packages" if mode == "package-list" else "")
-    tabs = ""
+    tabs = subnav = catalog = ""
     if tab_key:
         title = "指令管理"
         entries = [("library", "指令列表", "/data/instruction-management"), ("packages", "指令包列表", "/data/instruction-packages"), ("approvals", "指令审批", "/data/instruction-management/approval-tasks")]
         tabs = '<nav class="s026-management-tabs" role="tablist" aria-label="指令管理">' + "".join(
             '<a role="tab" aria-selected="' + str(key == tab_key).lower() + '" class="s026-management-tab' + (' active' if key == tab_key else '') + '" href="' + url + '">' + label + '</a>' for key, label, url in entries
         ) + '</nav>'
+    if tab_key in ("library", "packages"):
+        agent = _agent_mode()
+        href = "/data/instruction-management" if tab_key == "library" else "/data/instruction-packages"
+        label = "指令" if tab_key == "library" else "指令包"
+        subnav = '<nav class="s026-management-tabs s026-management-subtabs" role="tablist" aria-label="' + label + '类型">' + "".join(
+            f'<a role="tab" aria-selected="{str(active).lower()}" class="s026-management-tab{" active" if active else ""}" href="{url}">{name}</a>'
+            for url, name, active in ((href, "标准化" + label, not agent), (href + "?agent=1", "Agent " + label, agent))
+        ) + '</nav>'
+        if agent:
+            mode, header_actions = "agent-catalog", ""
+            kind = "instructions" if tab_key == "library" else "packages"
+            catalog = (
+                '<link rel="stylesheet" href="/static/agent_collection/style.css">'
+                f'<section class="s026-view-pane agent-panel s026-list-surface" data-pane="agent-catalog" '
+                f'data-agent-page="{kind}" aria-live="polite">正在加载…</section>'
+                '<script defer src="/static/agent_collection/app.js"></script>'
+            )
+    agent_task = mode == "edge" and has_request_context() and bool(request.args.get("task"))
+    edge_view = request.args.get("view") if mode == "edge" and has_request_context() else None
+    generation_page = edge_view in ("generate", "generate-photos")
+    generation_title = "生成进度详情" if edge_view == "generate-photos" else "生成指令详情"
+    agent_edge = ""
+    if mode == "edge":
+        kind = "edge-generation" if generation_page else "edge" if agent_task else "edge-queue"
+        if generation_page:
+            title = "端侧采集 / " + generation_title
+        if edge_view == "generate-photos":
+            kind = "edge-generation-photos"
+        agent_edge = (
+            '<link rel="stylesheet" href="/static/agent_collection/style.css">'
+            f'<div class="agent-panel agent-edge-panel" data-agent-page="{kind}"></div>'
+            '<script defer src="/static/agent_collection/app.js"></script>'
+        )
+    server_plans = []
+    if (mode in ("plan-list", "plan-detail", "plan-strategies", "plan-suppliers")
+            and has_request_context() and "COLLECTION_DEMO_DB" in current_app.config):
+        from post_training_collection import database
+        from agent_collection import plans
+        from s028 import role
+
+        if role() == "admin":
+            with database() as conn:
+                server_plans = plans(conn)
     mock_json = json.dumps(S026_MOCK_DATA, ensure_ascii=False).replace("</", "<\\/")
     return (
         _PAGE.replace("__S026_MOCK_DATA__", mock_json)
@@ -208,10 +254,20 @@ def _render_page(
         .replace("__S026_PAGE_TITLE__", title)
         .replace("__S026_PAGE_DESCRIPTION__", description)
         .replace("__S026_HEADER_ACTIONS__", header_actions)
-        .replace("__S026_MANAGEMENT_TABS__", tabs)
+        .replace("__S026_MANAGEMENT_TABS__", tabs + subnav)
+        .replace("__S026_AGENT_CATALOG__", catalog)
+        .replace("__S026_AGENT_EDGE__", agent_edge)
+        .replace("__S026_EDGE_SCREEN_TITLE__", generation_title if generation_page else "指令包列表")
+        .replace("__S026_STANDARD_EDGE_VISIBILITY__", "hidden" if agent_task or generation_page else "")
+        .replace("__S026_AGENT_MODE__", AGENT_MODE)
+        .replace("__S026_SERVER_PLANS__", json.dumps(server_plans, ensure_ascii=False).replace("</", "<\\/"))
         .replace("__S026_HEADER_LEAD__", header_lead)
         .replace("__S026_INSTRUCTION_SECTION__", instruction_section)
     )
+
+
+def _agent_mode():
+    return has_request_context() and request.args.get("agent") == "1"
 
 
 def _instruction_actions():
@@ -422,6 +478,15 @@ _PAGE = r"""
 .s026-reject-reasons{margin:0;padding:0;border:0}.s026-reject-reasons legend{margin-bottom:10px;color:#687a80;font-size:12px}.s026-reject-choices{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px 16px}.s026-reject-choice{display:flex;align-items:flex-start;gap:7px;color:#405960;font-size:12px;line-height:1.6;cursor:pointer}.s026-reject-choice input{flex:none;margin-top:3px;accent-color:var(--brand)}.s026-reject-error{margin:8px 0 0;color:var(--red);font-size:12px}.s026-reject-error[hidden]{display:none}
 .s026-approval-detail-table th:nth-child(11),.s026-approval-detail-table td:nth-child(11){width:180px;min-width:180px;max-width:180px;white-space:normal;overflow-wrap:anywhere;line-height:1.6}
 .s026-package-list-table td:not(:nth-child(5)){white-space:nowrap}.s026-package-list-table td:nth-child(5){min-width:240px;line-height:1.7}
+.s026-instance-details summary{display:block;position:relative;cursor:pointer;list-style:none;padding-inline-end:18px}
+.s026-instance-details summary::-webkit-details-marker{display:none}
+.s026-instance-details summary::after{content:"";position:absolute;inset-inline-end:2px;top:10px;width:7px;height:7px;border-right:2px solid #637d89;border-bottom:2px solid #637d89;transform:rotate(45deg)}
+.s026-instance-details[open] summary::after{transform:rotate(225deg)}
+.s026-instance-details summary:focus-visible{outline:2px solid #087c8e;outline-offset:3px;border-radius:4px}
+.s026-edge-network-toast{position:absolute;z-index:20;bottom:72px;left:50%;transform:translateX(-50%);width:max-content;max-width:calc(100% - 32px);padding:10px 16px;border-radius:8px;background:#223943;color:#fff;font-size:13px;text-align:center;pointer-events:none;box-shadow:0 4px 16px #16343f33}
+.s026-edge-network-toast[hidden]{display:none}
+.s026-instance-references{display:flex;flex-wrap:wrap;align-items:center;gap:6px;margin:6px 0;font-size:12px}
+.s026-instance-references img{width:64px;height:48px;object-fit:cover;border-radius:4px}
 .s026-instance-copy{grid-row:1}.s026-instance-copy>b{padding-right:65px}
 .s026-base-form{grid-template-columns:2fr 1fr 1fr}
 .s026-field input[aria-invalid="true"]{border-color:#cf5549}
@@ -432,6 +497,9 @@ _PAGE = r"""
 .s026-connection-warning{padding:8px 12px;color:#9b641c;background:#fff4db;border-bottom:1px solid #f0dfb9;font-size:11px;line-height:1.5}
 .s026-connection-warning[hidden]{display:none}
 .s026-connection-detail p{display:flex;justify-content:space-between;align-items:center;gap:16px;margin:0 0 16px}.s026-connection-detail small{color:#84949b}
+.s026-edge-network{margin-left:auto;padding:5px 8px;border:1px solid #aad7d4;border-radius:6px;background:#e8f5f4;color:#17685f;font:inherit;font-size:12px;cursor:pointer;white-space:nowrap}
+.s026-edge-network[aria-pressed=false]{border-color:#e2ccbc;background:#fff2e6;color:#885028}
+.s026-edge-network[hidden]{display:none}
 .s026-phone-top{gap:8px}.s026-phone-top>b{white-space:nowrap}.s026-phone-top>span{margin-left:auto;white-space:nowrap}
 .s026-edge-progress{grid-template-columns:repeat(5,minmax(0,1fr));gap:5px;margin-bottom:10px}
 .s026-edge-progress button{padding:6px 3px;min-height:48px}.s026-edge-progress button b{margin-top:2px;font-size:15px}.s026-edge-progress button span{font-size:10px}
@@ -468,6 +536,27 @@ _PAGE = r"""
 .s026-app-connection-note{text-align:center;font-size:10px;color:#84949b}
 .s026-app-connection-dialog .s026-phone-modal-foot .s026-btn{border-radius:9px;min-height:42px}
 .s026-management-tabs{display:flex;gap:28px;margin:0 0 18px;border-bottom:1px solid var(--line)}.s026-management-tab{display:block;padding:10px 2px 12px;border-bottom:2px solid transparent;color:#6b7e85;text-decoration:none;font-size:14px}.s026-management-tab:hover{color:var(--brand)}.s026-management-tab.active{border-bottom-color:var(--brand);color:var(--brand-dark);font-weight:650}
+.s026-edge-packages[hidden]{display:none}
+.s026-management-subtabs{gap:20px;margin-top:-8px;margin-bottom:16px}
+.s026-management-subtabs .s026-management-tab{font-size:13px;padding:8px 2px}
+.s026 [data-agent-hidden][hidden],.s026 [data-pane="plan-strategies"] [hidden],.s026 [data-pane="plan-suppliers"] [hidden]{display:none}
+.s026[data-page-mode="agent-catalog"] .s026-demo-tools{display:none}
+
+.s026 [data-pane="edge-package-detail"] .s026-phone-screen{display:flex;flex-direction:column;height:min(740px,80dvh);min-height:0}
+.s026 [data-pane="edge-package-detail"] .s026-phone-body{flex:1;min-height:0;overflow:auto;background:#f2f6f7}
+.s026-edge-work-footer:not(:empty){padding:10px 12px;border-top:1px solid var(--line);background:#fff}
+.s026-edge-work-footer .s026-edge-submit{margin:0;width:100%}
+.s026-edge-progress{display:flex;flex-wrap:wrap;gap:6px;margin:12px 0}
+.s026-edge-progress button{min-width:0;border-radius:20px;padding:4px 8px;display:inline-flex;align-items:center;gap:4px}
+.s026-edge-progress button b{font-size:inherit;margin:0}
+.s026-instance-heading h3{margin:3px 0;font-size:14px}
+.s026[data-page-mode="edge-package-detail"] .s026-instance{background:white}
+.s026-capture-package{color:var(--brand-dark);margin:2px 0 12px;font-size:15px}
+.s026-capture-card{padding:12px;background:white;border-radius:10px;margin-bottom:10px;border:1px solid var(--line)}
+.s026-capture-card h4{margin:0 0 7px}.s026-capture-card p,.s026-capture-card dl{margin:0}
+.s026-capture-card dl div{display:grid;grid-template-columns:99px 1fr;gap:8px;margin:6px 0}
+.s026-capture-card dt{color:#59707b}.s026-capture-card dd{margin:0;overflow-wrap:anywhere}
+.s026-capture-card .s026-btn{margin-left:8px}.s026-capture-count{font-size:22px;color:var(--brand-dark)}
 </style>
 
 <div class="s026" id="s026App" data-page-mode="__S026_PAGE_MODE__">
@@ -476,6 +565,7 @@ _PAGE = r"""
     <div class="s026-head-actions">__S026_HEADER_ACTIONS__</div>
   </header>
   __S026_MANAGEMENT_TABS__
+  __S026_AGENT_CATALOG__
   <div class="s026-demo-tools"><span class="s026-mock-badge">本地 Mock 数据</span><button class="s026-btn" type="button" onclick="s026Reset()">重置演示数据</button></div>
 
   <section class="s026-view-pane active" data-pane="instructions">
@@ -499,7 +589,7 @@ _PAGE = r"""
 
     <section class="s026-view-pane" data-pane="plan-list">
     <div class="s026-list-surface">
-      <div class="s026-filter s026-filter-panel"><div class="s026-field grow"><label>采集方案 ID</label><input id="s026PlanIdQuery" placeholder="输入采集方案 ID"></div><div class="s026-field grow"><label>采集方案名称</label><input id="s026PlanNameQuery" placeholder="输入采集方案名称"></div><div class="s026-field"><label>采集方案类型</label><select id="s026PlanType"><option value="">全部类型</option><option>指令包采集</option></select></div><div class="s026-field"><label>场景</label><select id="s026PlanScene"><option value="">全部场景</option><option>家庭</option><option>办公</option></select></div><div class="s026-field"><label>状态</label><select id="s026PlanStatusFilter"><option value="">全部状态</option><option>待发布</option><option>上线</option><option>暂停</option><option>下线</option></select></div><div class="s026-filter-actions s026-query-actions"><button class="s026-btn primary" onclick="s026QueryPlanList()">查询</button><button class="s026-btn" onclick="s026ResetPlanFilter()">重置</button></div></div>
+      <div class="s026-filter s026-filter-panel"><div class="s026-field grow"><label>采集方案 ID</label><input id="s026PlanIdQuery" placeholder="输入采集方案 ID"></div><div class="s026-field grow"><label>采集方案名称</label><input id="s026PlanNameQuery" placeholder="输入采集方案名称"></div><div class="s026-field"><label>采集方案类型</label><select id="s026PlanType"><option value="">全部类型</option><option value="指令包采集">标准化指令包模式</option><option>__S026_AGENT_MODE__</option></select></div><div class="s026-field"><label>场景</label><select id="s026PlanScene"><option value="">全部场景</option><option>家庭</option><option>办公</option></select></div><div class="s026-field"><label>状态</label><select id="s026PlanStatusFilter"><option value="">全部状态</option><option>待发布</option><option>上线</option><option>暂停</option><option>下线</option></select></div><div class="s026-filter-actions s026-query-actions"><button class="s026-btn primary" onclick="s026QueryPlanList()">查询</button><button class="s026-btn" onclick="s026ResetPlanFilter()">重置</button></div></div>
       <div class="s026-result-panel"><div class="s026-table-wrap"><table class="s026-table s026-fixed-actions" style="min-width:1250px"><thead><tr><th>采集方案 ID</th><th>采集方案名称</th><th>采集方案类型</th><th>场景</th><th>状态</th><th>创建人及创建时间</th><th>操作</th></tr></thead><tbody id="s026PlanRows"></tbody></table></div></div>
     </div>
   </section>
@@ -533,28 +623,28 @@ _PAGE = r"""
 
   <section class="s026-view-pane" data-pane="plan-basic">
     <div class="s026-config-layout">
-      <nav class="s026-config-nav" aria-label="采集方案配置"><button class="active" type="button" onclick="s026OpenPlanBasic()">基础信息</button><button class="s026PlanLockedNav" type="button" onclick="s026OpenPlanPackages()">指令包配置</button><button class="s026PlanLockedNav" type="button" onclick="s026OpenPlanStrategies()">策略配置</button><button class="s026PlanLockedNav" type="button" onclick="s026OpenPlanSuppliers()">供应商配置</button></nav>
-      <main class="s026-project-main s026-project-detail"><div class="s026-config-content-head"><div><h2>基础信息</h2><p>完成后可继续配置指令包、策略和供应商</p></div></div><div class="s026-base-form"><div class="s026-field"><label>采集方案名称</label><input id="s026PlanBaseName" oninput="s026AutoSavePlanBase()" maxlength="100" placeholder="必填，1 至 100 字符，全平台唯一"></div><div class="s026-field"><label>采集方案类型</label><select id="s026PlanBaseType" onchange="s026AutoSavePlanBase()"><option>指令包采集</option></select></div><div class="s026-field"><label>场景</label><select id="s026PlanBaseScene" onchange="s026AutoSavePlanBase()"><option value="">请选择场景</option><option>家庭</option><option>办公</option></select></div></div></main>
+      <nav class="s026-config-nav" aria-label="采集方案配置"><button class="active" type="button" onclick="s026OpenPlanBasic()">基础信息</button><button class="s026PlanLockedNav" data-agent-hidden type="button" onclick="s026OpenPlanPackages()">指令包配置</button><button class="s026PlanLockedNav" type="button" onclick="s026OpenPlanStrategies()">策略配置</button><button class="s026PlanLockedNav" type="button" onclick="s026OpenPlanSuppliers()">供应商配置</button></nav>
+      <main class="s026-project-main s026-project-detail"><div class="s026-config-content-head"><div><h2>基础信息</h2><p id="s026PlanBaseHelp">完成后可继续配置指令包、策略和供应商</p></div></div><div class="s026-base-form"><div class="s026-field"><label for="s026PlanBaseName">采集方案名称</label><input id="s026PlanBaseName" oninput="s026AutoSavePlanBase()" maxlength="100" placeholder="必填，1 至 100 字符，全平台唯一"></div><div class="s026-field"><label for="s026PlanBaseType">采集方案类型</label><select id="s026PlanBaseType" onchange="s026AutoSavePlanBase()"><option value="指令包采集">标准化指令包模式</option><option>__S026_AGENT_MODE__</option></select></div><div class="s026-field"><label for="s026PlanBaseScene">场景</label><select id="s026PlanBaseScene" onchange="s026AutoSavePlanBase()"><option value="">请选择场景</option><option>家庭</option><option>办公</option></select></div></div><button id="s026SaveAgentBase" class="s026-btn primary" type="button" data-agent-hidden hidden onclick="s026SaveAgentBase(this)">保存基础信息</button></main>
     </div>
   </section>
 
   <section class="s026-view-pane" data-pane="plan-detail">
     <div class="s026-config-layout">
-      <nav class="s026-config-nav" aria-label="采集方案配置"><button type="button" onclick="s026OpenPlanBasic()">基础信息</button><button class="active s026PlanLockedNav" type="button" onclick="s026OpenPlanPackages()">指令包配置</button><button class="s026PlanLockedNav" type="button" onclick="s026OpenPlanStrategies()">策略配置</button><button class="s026PlanLockedNav" type="button" onclick="s026OpenPlanSuppliers()">供应商配置</button></nav>
+      <nav class="s026-config-nav" aria-label="采集方案配置"><button type="button" onclick="s026OpenPlanBasic()">基础信息</button><button class="active s026PlanLockedNav" data-agent-hidden type="button" onclick="s026OpenPlanPackages()">指令包配置</button><button class="s026PlanLockedNav" type="button" onclick="s026OpenPlanStrategies()">策略配置</button><button class="s026PlanLockedNav" type="button" onclick="s026OpenPlanSuppliers()">供应商配置</button></nav>
       <main class="s026-project-main s026-project-detail"><div class="s026-config-content-head"><div class="s026-config-title-row"><h2 id="s026PlanConfigListTitle">指令包配置</h2><select class="s026-list-mode" id="s026PlanListToggle" aria-label="列表类型" onchange="s026TogglePlanListMode(this.value)"><option value="packages">指令包列表</option><option value="instructions">指令列表</option></select></div><button class="s026-btn primary" id="s026PlanPackageImportButton" onclick="s026OpenPlanPackageImport()">导入指令包</button></div><div id="s026PlanPackageView"><div class="s026-filter"><div class="s026-field"><label>工作区</label><select id="s026PlanPackageZone"><option value="">全部工作区</option><option>厨房</option><option>客厅</option><option>书房</option><option>办公区</option></select></div><div class="s026-field grow"><label>指令包 ID</label><input id="s026PlanPackageIdQuery" placeholder="输入指令包 ID"></div><div class="s026-field grow"><label>指令包名称</label><input id="s026PlanPackageNameQuery" placeholder="输入指令包名称"></div><div class="s026-field"><label>状态</label><select id="s026PlanPackageStatus"><option value="">全部状态</option><option>上线</option><option>暂停</option><option>下线</option></select></div><button class="s026-btn primary" onclick="s026QueryPlanPackages()">查询</button><button class="s026-btn" onclick="s026ResetPlanPackageFilters()">重置</button></div><div id="s026PlanPackageTable"></div></div><div id="s026PlanInstructionView" hidden><div class="s026-filter"><div class="s026-field grow"><label>指令 ID</label><input id="s026PlanInstructionIdQuery" placeholder="输入指令 ID"></div><div class="s026-field grow"><label>指令名称</label><input id="s026PlanInstructionNameQuery" placeholder="输入指令名称"></div><div class="s026-field"><label>指令迭代</label><input id="s026PlanInstructionIteration" placeholder="输入指令迭代关键词"></div><div class="s026-field"><label>指令版本号</label><input id="s026PlanInstructionVersionQuery" placeholder="如 V2"></div><div class="s026-field"><label>难度</label><select id="s026PlanInstructionDifficulty"><option value="">全部难度</option><option>1</option><option>2</option><option>3</option><option>4</option><option>5</option></select></div><div class="s026-field grow"><label>道具</label><input id="s026PlanInstructionPropsQuery" placeholder="输入道具关键词"></div><div class="s026-field"><label>状态</label><select id="s026PlanInstructionStatus"><option value="">全部状态</option><option>上线</option><option>暂停</option><option>下线</option></select></div><button class="s026-btn primary" onclick="s026QueryPlanInstructions()">查询</button><button class="s026-btn" onclick="s026ResetPlanInstructionFilters()">重置</button></div><div id="s026PlanInstructionTable"></div></div></main>
     </div>
   </section>
 
   <section class="s026-view-pane" data-pane="plan-strategies">
     <div class="s026-config-layout">
-      <nav class="s026-config-nav" aria-label="采集方案配置"><button type="button" onclick="s026OpenPlanBasic()">基础信息</button><button class="s026PlanLockedNav" type="button" onclick="s026OpenPlanPackages()">指令包配置</button><button class="active s026PlanLockedNav" type="button" onclick="s026OpenPlanStrategies()">策略配置</button><button class="s026PlanLockedNav" type="button" onclick="s026OpenPlanSuppliers()">供应商配置</button></nav>
+      <nav class="s026-config-nav" aria-label="采集方案配置"><button type="button" onclick="s026OpenPlanBasic()">基础信息</button><button class="s026PlanLockedNav" data-agent-hidden type="button" onclick="s026OpenPlanPackages()">指令包配置</button><button class="active s026PlanLockedNav" type="button" onclick="s026OpenPlanStrategies()">策略配置</button><button class="s026PlanLockedNav" type="button" onclick="s026OpenPlanSuppliers()">供应商配置</button></nav>
       <main class="s026-project-main s026-project-detail"><div class="s026-config-content-head"><h2>策略配置</h2><button class="s026-btn primary" type="button" onclick="s026OpenStrategyCreate()">新建采集策略</button></div><div id="s026StrategyTable"></div></main>
     </div>
   </section>
 
   <section class="s026-view-pane" data-pane="plan-suppliers">
     <div class="s026-config-layout">
-      <nav class="s026-config-nav" aria-label="采集方案配置"><button type="button" onclick="s026OpenPlanBasic()">基础信息</button><button class="s026PlanLockedNav" type="button" onclick="s026OpenPlanPackages()">指令包配置</button><button class="s026PlanLockedNav" type="button" onclick="s026OpenPlanStrategies()">策略配置</button><button class="active s026PlanLockedNav" type="button" onclick="s026OpenPlanSuppliers()">供应商配置</button></nav>
+      <nav class="s026-config-nav" aria-label="采集方案配置"><button type="button" onclick="s026OpenPlanBasic()">基础信息</button><button class="s026PlanLockedNav" data-agent-hidden type="button" onclick="s026OpenPlanPackages()">指令包配置</button><button class="s026PlanLockedNav" type="button" onclick="s026OpenPlanStrategies()">策略配置</button><button class="active s026PlanLockedNav" type="button" onclick="s026OpenPlanSuppliers()">供应商配置</button></nav>
       <main class="s026-project-main s026-project-detail"><div class="s026-config-content-head"><h2>供应商配置</h2><button class="s026-btn primary" type="button" onclick="s026OpenSupplierImport()">导入供应商</button></div><div class="s026-filter"><div class="s026-field grow"><label>供应商名称</label><input id="s026SupplierNameQuery" placeholder="输入供应商名称"></div><button class="s026-btn primary" onclick="s026QueryPlanSuppliers()">查询</button><button class="s026-btn" onclick="s026ResetPlanSupplierFilters()">重置</button></div><div id="s026PlanSupplierTable"></div></main>
     </div>
   </section>
@@ -567,19 +657,40 @@ _PAGE = r"""
 
   <section class="s026-view-pane" data-pane="edge">
     <div class="s026-phone"><div class="s026-phone-screen">
-      <div class="s026-phone-top"><b>指令包列表</b><span>在线采集</span></div>
+      <div class="s026-phone-top"><b>__S026_EDGE_SCREEN_TITLE__</b><button type="button" class="s026-edge-network" id="s026EdgeNetwork" aria-pressed="true" onclick="s026ToggleEdgeNetwork()">网络已连接</button></div>
       <div class="s026-phone-body">
-        <section class="s026-edge-packages"><div class="s026-edge-zone-tabs" id="s026EdgeZoneTabs" aria-label="工作区"></div><div class="s026-edge-prop-picker"><input type="search" class="s026-edge-prop-search" id="s026EdgePropSearch" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="s026EdgePropOptions" autocomplete="off" aria-label="按道具搜索指令包" placeholder="搜索并选择道具" oninput="s026SetEdgePropQuery(this.value)" onfocus="s026RenderEdgePropOptions()" onblur="if(!event.relatedTarget||!event.relatedTarget.closest('.s026-edge-prop-picker'))s026CloseEdgePropOptions()" onkeydown="s026EdgePropKeydown(event)"><div id="s026EdgePropSelected" class="s026-edge-prop-selected" hidden><span class="s026-edge-prop-chip"><span id="s026EdgePropChipText"></span><button type="button" aria-label="清除道具筛选" onclick="s026ClearEdgeProp()">×</button></span></div><div id="s026EdgePropOptions" class="s026-edge-prop-options" role="listbox" aria-label="匹配的道具" hidden></div></div><div id="s026EdgePackages" aria-live="polite"></div></section>
+        <div id="s026EdgeAgentProgress" role="status" hidden></div>
+        <section class="s026-edge-packages" __S026_STANDARD_EDGE_VISIBILITY__>
+          <div class="s026-edge-zone-tabs" id="s026EdgeZoneTabs" aria-label="工作区"></div>
+          <div class="s026-edge-tools">
+            <div class="s026-edge-search-control">
+              <div class="s026-edge-id-search">
+                <input type="text" inputmode="numeric" id="s026EdgeIdSearch" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="s026EdgePropOptions" aria-label="指令包 ID" placeholder="输入指令包 ID" autocomplete="off">
+                <input type="text" id="s026EdgePropSearch" role="combobox" aria-label="搜索道具名称" aria-autocomplete="list" aria-expanded="false" aria-controls="s026EdgePropOptions" placeholder="输入道具名称" autocomplete="off" hidden>
+                <div id="s026EdgePropOptions" role="listbox" aria-label="匹配道具" hidden></div>
+                <button type="button" id="s026EdgeClearId" aria-label="清空指令包 ID" hidden>×</button>
+              </div>
+              <select id="s026EdgeSearchType" aria-label="搜索类型"><option value="id">指令包 ID</option><option value="prop">道具</option></select>
+            </div>
+            <a id="s026EdgePhotoButton" class="s026-btn" href="/data/edge-collection?view=generate">生成指令</a>
+          </div>
+          <div id="s026EdgeActivePackages" aria-label="采集中的指令包" hidden></div>
+          <div id="s026EdgePackages" aria-live="polite"></div>
+          <nav id="s026EdgePagination" class="s026-edge-pagination" aria-label="指令包分页" hidden></nav>
+
+        </section>
+        __S026_AGENT_EDGE__
       </div>
     </div></div>
   </section>
 
   <section class="s026-view-pane" data-pane="edge-package-detail">
     <div class="s026-phone"><div class="s026-phone-screen">
-      <div class="s026-phone-top"><a class="s026-edge-back" id="s026EdgeDetailBack" href="/data/edge-collection?project=CP260001">←</a><div class="s026-connection-icons" id="s026EdgeConnections"></div><b>指令包详情</b><span>在线采集</span></div><div class="s026-connection-warning" id="s026EdgeConnectionWarning" role="status" hidden></div>
+      <div class="s026-phone-top"><a class="s026-edge-back" id="s026EdgeDetailBack" href="/data/edge-collection?project=CP260001">←</a><div class="s026-connection-icons" id="s026EdgeConnections"></div><b id="s026EdgeScreenTitle">指令包详情</b><span>在线采集</span></div><div class="s026-connection-warning" id="s026EdgeConnectionWarning" role="status" hidden></div>
       <div class="s026-phone-body">
         <section class="s026-edge-work" id="s026EdgeWork"></section>
       </div>
+      <footer id="s026EdgeWorkFooter" class="s026-edge-work-footer"></footer>
       <div class="s026-phone-modal-mask s026-app-connection-mask" id="s026EdgeConnectionMask" onclick="s026CloseConnection(event)" aria-hidden="true">
         <section class="s026-phone-modal s026-app-connection-dialog" role="dialog" aria-modal="true" aria-labelledby="s026EdgeConnectionTitle" onclick="event.stopPropagation()">
           <div class="s026-phone-modal-head"><h4 id="s026EdgeConnectionTitle">蓝牙连接</h4><button class="s026-close" id="s026EdgeConnectionClose" type="button" aria-label="关闭连接弹窗" onclick="s026CloseConnection()">×</button></div>
@@ -600,7 +711,10 @@ var S026_STORAGE_KEY='quanta.s026.mock.v13';
 var S026_DEFAULT=__S026_MOCK_DATA__;
 var S026_PAGE_MODE='__S026_PAGE_MODE__';
 var S026_INSTRUCTION_SECTION='__S026_INSTRUCTION_SECTION__';
+var S026_AGENT_MODE='__S026_AGENT_MODE__';
+var s026ServerPlans=__S026_SERVER_PLANS__;
 var s026State=s026Load();
+s026MergeAgentPlans();
 var s026PageParams=new URLSearchParams(window.location.search);
 var s026RequestedProject=s026PageParams.get('plan')||(['plan-detail','plan-strategies','plan-suppliers'].indexOf(S026_PAGE_MODE)>=0?s026PageParams.get('id'):'');
 var s026SelectedProject=(s026State.projects.find(function(item){return item.id===s026RequestedProject;})||s026State.projects[0]||{}).id;
@@ -628,8 +742,9 @@ var s026PlanInstructionFilters={idQuery:'',versionQuery:'',nameQuery:'',iteratio
 var s026PackageDetailFilters={idQuery:'',versionQuery:'',instructionNameQuery:'',iteration:'',difficulty:'',propsQuery:''};
 var s026SupplierFilters={nameQuery:''};
 var s026EdgeZone='';
-var s026EdgePropQuery='';
-var s026EdgeSelectedProp='';
+var s026EdgeIdQuery='',s026EdgeSelectedProp='',s026EdgeSearchType='id',s026EdgePage=1;
+var s026EdgeIdMatches=[];
+
 var s026EdgeSkipKey='';
 var s026EdgeStatusFilter='';
 var s026PackageReorderMode=false;
@@ -637,7 +752,7 @@ var s026PackageDraftOrder=[];
 var s026PendingPackageBase=null;
 var s026PendingPlanBase=null;
 
-function s026PersistState(){try{localStorage.setItem(S026_STORAGE_KEY,JSON.stringify(s026State));}catch(error){toast('本地存储不可用，刷新后可能丢失修改');}}
+function s026PersistState(){try{localStorage.setItem(S026_STORAGE_KEY,JSON.stringify(Object.assign({},s026State,{projects:s026State.projects.filter(function(plan){return !plan.serverBacked;})})));}catch(error){toast('本地存储不可用，刷新后可能丢失修改');}}
 function s026UpdatePackageBaseAvailability(){
   var item=s026ActivePackageRecord(),ready=s026PackageConfigured(item),button=document.getElementById('s026PackageImportButton'),publish=document.getElementById('s026PackagePublishButton'),reorder=document.getElementById('s026PackageReorderButton');
   if(button){button.disabled=!ready;button.title=ready?'':'请先填写完整基础信息';}
@@ -652,6 +767,7 @@ function s026AutoSavePackageBase(){
 }
 function s026UpdatePlanBaseAvailability(ready){
   document.querySelectorAll('.s026PlanLockedNav').forEach(function(button){button.disabled=!ready;button.title=ready?'':'请先填写完整基础信息';});
+  s026AgentConfigVisibility(s026CurrentProject());
   var importButton=document.getElementById('s026PlanPackageImportButton');if(importButton)importButton.disabled=!ready;
   var publish=document.querySelector('#s026PlanDetailActions button');if(publish&&s026CurrentProject().status==='待发布')publish.disabled=!ready;
 }
@@ -659,8 +775,9 @@ function s026AutoSavePlanBase(){
   var plan=s026CurrentProject(),input=document.getElementById('s026PlanBaseName'),name=input.value.trim(),type=document.getElementById('s026PlanBaseType').value,scene=document.getElementById('s026PlanBaseScene').value,published=plan.status!=='待发布',duplicate=s026State.projects.some(function(item){return item!==plan&&item.name===name;});
   input.setCustomValidity(duplicate?'采集方案名称已存在':'');input.setAttribute('aria-invalid',duplicate?'true':'false');input.title=duplicate?'采集方案名称已存在':'';
   if(duplicate){s026UpdatePlanBaseAvailability(false);return;}
-  if(published){type=plan.type;scene=plan.scene;}
-  if(plan.scene&&scene!==plan.scene&&s026ProjectPackageIds(plan.id).length){s026SavePlanBase();return;}
+  if(published||plan.serverBacked){type=plan.type;scene=plan.scene;}
+  if(plan.serverBacked){document.getElementById('s026SaveAgentBase').disabled=!name;return;}
+  if(plan.scene&&(scene!==plan.scene||type!==plan.type)&&s026ProjectPackageIds(plan.id).length){s026SavePlanBase();return;}
   plan.name=name;plan.type=type;plan.scene=scene;plan.configured=!!(name&&name.length<=100&&type&&scene);s026PersistState();s026UpdatePlanBaseAvailability(plan.configured);
 }
 function s026CancelPackageBaseChange(){s026PendingPackageBase=null;s026CloseModal();s026RenderPackageDetail();}
@@ -691,6 +808,51 @@ function s026ArchiveEdgeTask(edge,taskKey){
     instance.status='已采集';var saved={record:s026Clone(record),instance:s026Clone(instance)},index=history.findIndex(function(row){return row.record.key===record.key;});if(index<0)history.push(saved);else history[index]=saved;
   });edge.submittedHistory[taskKey]=history;
 }
+var s026EdgeNetworkConnected=true;
+try{s026EdgeNetworkConnected=localStorage.getItem('s026-edge-network')!=='offline';}catch(error){}
+var s026EdgeNetworkToastTimer;
+function s026RequireEdgeNetwork(){
+  if(s026EdgeNetworkConnected)return true;
+  var screen=document.querySelector('.s026-view-pane.active .s026-phone-screen');
+  if(!screen)return false;
+  var notice=screen.querySelector('.s026-edge-network-toast');
+  if(!notice){
+    notice=document.createElement('div');
+    notice.className='s026-edge-network-toast';
+    notice.setAttribute('role','status');
+    screen.append(notice);
+  }
+  clearTimeout(s026EdgeNetworkToastTimer);
+  notice.hidden=false;
+  notice.textContent='请连接网络';
+  s026EdgeNetworkToastTimer=setTimeout(function(){notice.hidden=true;},2400);
+  return false;
+}
+function s026RenderEdgeNetwork(){
+  var button=document.getElementById('s026EdgeNetwork');
+  if(!button)return;
+  button.hidden=S026_PAGE_MODE!=='edge'||s026PageParams.has('view')||s026PageParams.has('task');
+  button.textContent=s026EdgeNetworkConnected?'网络已连接':'网络已断开';
+  button.setAttribute('aria-pressed',String(s026EdgeNetworkConnected));
+  button.title=s026EdgeNetworkConnected?'点击断开网络':'点击连接网络';
+}
+function s026ToggleEdgeNetwork(){
+  s026EdgeNetworkConnected=!s026EdgeNetworkConnected;
+  try{localStorage.setItem('s026-edge-network',s026EdgeNetworkConnected?'online':'offline');}catch(error){}
+  s026RenderEdgeNetwork();
+  s026RenderEdge();
+}
+document.addEventListener('click',function(event){
+  var card=event.target.closest('.s026-instance');
+  if(card&&!event.target.closest('summary,button,a,input,select,textarea,.s026-instance-copy')){
+    var details=card.querySelector('.s026-instance-details');
+    if(details)details.open=!details.open;
+  }
+  if(event.target.closest('[data-edge-network-required]')&&!s026RequireEdgeNetwork()){
+    event.preventDefault();
+    event.stopImmediatePropagation();
+  }
+},true);
 function s026EdgeReady(){return !!(s026State.edge.connected&&s026State.edge.wifiConnected);}
 function s026ConnectionIcon(kind){
   var path=kind==='bluetooth'?'<path d="M7 6l10 12-5 4V2l5 4L7 18"/>':'<path d="M2 8a16 16 0 0120 0M5 12a11 11 0 0114 0M8.5 16a5.5 5.5 0 017 0"/><circle cx="12" cy="20" r="1" fill="currentColor" stroke="none"/>';
@@ -700,11 +862,11 @@ function s026RenderConnections(){
   var edge=s026State.edge,icons=document.getElementById('s026EdgeConnections'),warning=document.getElementById('s026EdgeConnectionWarning');
   var project=s026EdgeProject(),packageId=s026PageParams.get('package')||edge.activePackage,active=packageId===edge.activePackage&&project.id===(edge.activeProjectId||edge.projectId);
   if(icons){icons.hidden=!active;icons.style.display=active?'':'none';}if(!active){if(icons)icons.innerHTML='';if(warning){warning.hidden=true;warning.textContent='';}s026CloseConnection();return;}
-  if(icons)icons.innerHTML=['bluetooth','wifi'].map(function(kind){var on=kind==='bluetooth'?edge.connected:edge.wifiConnected,label=kind==='bluetooth'?'蓝牙':'Wi-Fi';return '<button type="button" class="s026-connection-icon '+(on?'connected':'')+'" aria-label="'+label+'：'+(on?'已连接':'未连接')+'" title="'+label+'：'+(on?'已连接':'未连接')+'" onclick="s026OpenConnection(\''+kind+'\')">'+s026ConnectionIcon(kind)+'</button>';}).join('');
-  if(warning){var missing=[];if(!edge.connected)missing.push('蓝牙');if(!edge.wifiConnected)missing.push('Wi-Fi');warning.hidden=!missing.length;warning.textContent=missing.join('、')+'未连接，采集操作已暂停';}
+  if(icons)icons.innerHTML=['bluetooth','wifi'].map(function(kind){var on=kind==='bluetooth'?edge.connected:edge.wifiConnected,label=kind==='bluetooth'?'蓝牙':'设备 Wi-Fi';return '<button type="button" class="s026-connection-icon '+(on?'connected':'')+'" aria-label="'+label+'：'+(on?'已连接':'未连接')+'" title="'+label+'：'+(on?'已连接':'未连接')+'" onclick="s026OpenConnection(\''+kind+'\')">'+s026ConnectionIcon(kind)+'</button>';}).join('');
+  if(warning){var missing=[];if(!edge.connected)missing.push('蓝牙');if(!edge.wifiConnected)missing.push('设备 Wi-Fi');warning.hidden=!missing.length;warning.textContent=missing.join('、')+'未连接，采集操作已暂停';}
 }
 function s026OpenConnection(kind){
-  var bluetooth=kind==='bluetooth',on=bluetooth?s026State.edge.connected:s026State.edge.wifiConnected,label=bluetooth?'蓝牙':'Wi-Fi',device=bluetooth?s026State.edge.device:'演示 Wi-Fi';
+  var bluetooth=kind==='bluetooth',on=bluetooth?s026State.edge.connected:s026State.edge.wifiConnected,label=bluetooth?'蓝牙':'设备 Wi-Fi',device=bluetooth?s026State.edge.device:'演示 Wi-Fi';
   var mask=document.getElementById('s026EdgeConnectionMask');if(!mask)return;
   mask.connectionKind=kind;document.getElementById('s026EdgeConnectionTitle').textContent=label+'连接';
   document.getElementById('s026EdgeConnectionBody').innerHTML='<div class="s026-app-connection-symbol '+(on?'connected':'')+'">'+s026ConnectionIcon(kind)+'</div><div class="s026-connection-detail"><p><span>连接状态</span>'+s026Status(on?'已连接':'未连接')+'</p><p><span>连接设备</span><b>'+s026Esc(device)+'</b></p></div><small class="s026-app-connection-note">本地模拟连接，仅供演示</small>';
@@ -718,20 +880,17 @@ function s026CloseConnection(event){
 function s026SetConnection(kind,connected){
   var edge=s026State.edge;if(kind==='bluetooth')edge.connected=connected;else if(kind==='wifi')edge.wifiConnected=connected;else return;
   if(!s026EdgeReady())Object.keys(edge.instances).forEach(function(key){var instance=edge.instances[key];if(instance.status==='采集中')instance.status='待采集';});
-  s026CloseEdgeSkip();s026CloseConnection();s026Save();toast((kind==='bluetooth'?'蓝牙':'Wi-Fi')+(connected?'已连接':'已断开，采集已退出'));
+  s026CloseEdgeSkip();s026CloseConnection();s026Save();toast((kind==='bluetooth'?'蓝牙':'设备 Wi-Fi')+(connected?'已连接':'已断开，采集已退出'));
 }
 function s026ActiveEdgeInstance(key){
   var edge=s026State.edge,prefix=edge.activeProjectId+'::'+edge.activePackage+'::';return key&&key.indexOf(prefix)===0?edge.instances[key]:null;
 }
-function s026CenterInstance(key){
-  requestAnimationFrame(function(){var card=document.getElementById('s026Instance-'+encodeURIComponent(key));if(card)card.scrollIntoView({behavior:'smooth',block:'center'});});
-}
 function s026ExitCollection(key){
   if(!s026EdgeReady())return;var instance=s026ActiveEdgeInstance(key);if(!instance||instance.status!=='采集中')return;instance.status='待采集';s026Save();toast('已退出采集，已采集数据保留');
 }
-function s026DemoCollectOne(key){
+function s026DemoCollectOne(key){if(!s026RequireEdgeNetwork())return;
   if(!s026EdgeReady())return;var instance=s026ActiveEdgeInstance(key);if(!instance||instance.status!=='采集中'||instance.collected>=instance.required)return;
-  instance.collected+=1;instance.elapsedSeconds=Number(instance.elapsedSeconds||0)+30;
+  instance.collected+=1;instance.lastSeconds=30;instance.elapsedSeconds=Number(instance.elapsedSeconds||0)+instance.lastSeconds;
   if(instance.collected>=instance.required)instance.status='已采满';
   s026Save();toast(instance.status==='已采满'?'已采满，请手动选择下一条指令':'演示：已采集 1 条，累计增加 30 秒');
 }
@@ -742,14 +901,22 @@ function s026EdgeEntries(pkg,projectId,isActive){
   if(!isActive){s026EdgeTaskRecords(pkg,projectId).forEach(function(record){var instance=s026State.edge.instances[record.instanceKey];if(s026EdgeExecuted(instance)&&!records.some(function(item){return item.key===record.key;}))records.push(record);});records=records.map(function(record){return Object.assign({},record,{instanceKey:s026EdgeInstanceKey(pkg,record.key,projectId)});});}
   return records.map(function(record,index){return {record:record,index:index,instance:s026EdgeDisplayInstance(pkg,record,projectId,isActive)};}).sort(function(a,b){function rank(entry){return entry.instance.status==='采集中'?0:(entry.instance.status==='待采集'?1:2);}return rank(a)-rank(b)||a.index-b.index;});
 }
+function s026EdgeInstructionReferences(record){
+  var references=Array.isArray(record.references)?record.references:['/static/agent_collection/photo-demo.jpg'];
+  return references.map(function(url,index){return '<img loading="lazy" src="'+s026Esc(url)+'" alt="参考图 '+(index+1)+'">';}).join('')||'<span>暂无参考图</span>';
+}
 function s026RenderEdgeInstance(entry,isActive){
-  var record=entry.record,instance=entry.instance,key=record.instanceKey,current=instance.status==='采集中',compact=s026EdgeExecuted(instance)||(!isActive&&instance.status!=='待领取'),disabled=s026EdgeReady()?'':' disabled title="请先连接蓝牙和 Wi-Fi"',canCollect=isActive&&['待采集','采集中'].indexOf(instance.status)>=0,canWithdraw=isActive&&['已跳过','未采满'].indexOf(instance.status)>=0;
-  var banner=current?'<div class="s026-collecting-banner"><b><i></i>采集中</b><button class="s026-btn"'+disabled+' onclick="s026ExitCollection(\''+key+'\')">退出</button></div>':'';
-  var actions=canCollect?'<div class="s026-instance-actions">'+(current?'<button class="s026-btn primary"'+disabled+' onclick="s026DemoCollectOne(\''+key+'\')">采集一条</button><small>仅供演示</small>':'<button class="s026-btn primary"'+disabled+' onclick="s026Collect(\''+key+'\')">采集</button>')+'<button class="s026-btn"'+disabled+' onclick="s026OpenSkip(\''+key+'\')">跳过</button></div>':(canWithdraw?'<div class="s026-instance-actions"><button class="s026-btn"'+disabled+' onclick="s026WithdrawInstance(\''+key+'\')">撤回</button></div>':'');
-  var count=instance.collected+'/'+instance.required,percent=Math.min(100,instance.collected/instance.required*100),progress=current?'<div class="s026-collection-progress"><div class="s026-collection-progress-label"><b>'+count+' 条</b><span>已采集时长 '+s026Elapsed(instance.elapsedSeconds)+'</span></div><div class="s026-collection-track" role="progressbar" aria-label="采集进度" aria-valuemin="0" aria-valuemax="'+instance.required+'" aria-valuenow="'+instance.collected+'"><i style="width:'+percent+'%"></i></div></div>':'';
-  var reason=instance.reason?'<div class="s026-skip-reason"><b>原因</b>'+s026Esc(instance.reason)+'</div>':'';
-  var side=current?'':'<div class="s026-instance-side"><div class="s026-instance-state">'+(isActive?'<span class="s026-instance-count">'+count+'</span>':'')+s026Status(instance.status)+'</div></div>';
-  return '<article id="s026Instance-'+encodeURIComponent(key)+'" class="s026-instance '+(current?'current':'')+'">'+banner+'<div class="s026-instance-heading"><span class="s026-instance-id"><i class="s026-instance-index">'+(entry.index+1)+'</i><span class="s026-code">'+s026Esc(record.id)+'</span><span>·</span><span class="s026-code">'+s026Esc(record.version)+'</span></span>'+side+'</div><div class="s026-instance-copy"><b>'+s026Esc(record.instructionName)+'</b>'+(compact?'':'<p>'+s026Esc(record.description)+'</p><span class="s026-instance-meta">道具：'+s026Esc(record.props)+'</span>')+reason+'</div>'+progress+actions+'</article>';
+  var record=entry.record,instance=entry.instance,key=record.instanceKey;
+  var disabled=!s026EdgeNetworkConnected||s026EdgeReady()?'':' disabled title="请先连接采集设备（蓝牙和设备 Wi-Fi）"';
+  var canCollect=isActive&&['待采集','采集中'].includes(instance.status);
+  var canWithdraw=isActive&&['已跳过','未采满'].includes(instance.status);
+  var actions=canCollect?'<button class="s026-btn primary"'+disabled+' onclick="s026Collect(\''+key+'\')">'+(instance.status==='采集中'?'继续采集':'采集')+'</button><button class="s026-btn"'+disabled+' onclick="s026OpenSkip(\''+key+'\')">跳过</button>':
+    canWithdraw?'<button class="s026-btn"'+disabled+' onclick="s026WithdrawInstance(\''+key+'\')">撤回</button>':'';
+  return '<article id="s026Instance-'+encodeURIComponent(key)+'" class="s026-instance"><details class="s026-instance-details"><summary><div class="s026-instance-heading"><div><small class="s026-code">#'+s026Esc(record.id)+' · '+s026Esc(record.version)+'</small><h3>'+s026Esc(record.instructionName)+'</h3></div><div class="s026-instance-state"><span class="s026-instance-count">'+instance.collected+'/'+instance.required+'</span>'+s026Status(instance.status)+'</div></div>'+
+    '<span class="s026-instance-meta">道具：'+s026Esc(record.props)+'</span></summary><div class="s026-instance-copy"><p>'+s026Esc(record.description)+'</p>'+
+    '<div class="s026-instance-references"><b>参考图</b>'+s026EdgeInstructionReferences(record)+'</div></div></details>'+
+    (instance.reason?'<div class="s026-skip-reason"><b>原因</b>'+s026Esc(instance.reason)+'</div>':'')+
+    (actions?'<div class="s026-instance-actions">'+actions+'</div>':'')+'</article>';
 }
 function s026Clone(value){return JSON.parse(JSON.stringify(value));}
 function s026NormalizeInstructionData(state){
@@ -775,8 +942,8 @@ function s026PendingBatchVersions(batch){
   return s026Clone(pool.slice(0,batch.count));
 }
 function s026Load(){try{var saved=localStorage.getItem(S026_STORAGE_KEY),state=saved?Object.assign(s026Clone(S026_DEFAULT),JSON.parse(saved)):s026Clone(S026_DEFAULT),demoPackages=['CIP2609090001','CIP2609090002'];demoPackages.forEach(function(id){if(!state.packages.some(function(item){return item.id===id;})){var item=S026_DEFAULT.packages.find(function(row){return row.id===id;});if(item)state.packages.push(s026Clone(item));}if(!state.projectPackages.some(function(item){return item.projectId==='CP260001'&&item.packageId===id;})){var reference=S026_DEFAULT.projectPackages.find(function(row){return row.projectId==='CP260001'&&row.packageId===id;});if(reference)state.projectPackages.push(s026Clone(reference));}});state.packages.forEach(function(item){if(item.status==='启用')item.status='上线';if(item.status==='停用')item.status='下线';if(item.configured==null)item.configured=!!(item.name&&item.scene&&item.zone);});state.projects.forEach(function(item){if(item.configured==null)item.configured=!!(item.name&&item.scene);});state.edge=Object.assign(s026Clone(S026_DEFAULT.edge),state.edge||{});state.edge.instances=Object.assign(s026Clone(S026_DEFAULT.edge.instances),state.edge.instances||{});state.edge.activeProjectId=state.edge.activeProjectId||state.edge.projectId||'CP260001';var activeDemoKey='CP260001::CIP2609090001';if(!state.edge.activePackage&&state.edge.completedPackages.indexOf(activeDemoKey)<0){state.edge.activePackage='CIP2609090001';state.edge.activeProjectId='CP260001';}var completedKey='CP260001::CIP2609090002';if(state.edge.completedPackages.indexOf(completedKey)<0)state.edge.completedPackages.push(completedKey);return s026PrepareEdgeWorkflow(s026NormalizeInstructionData(state));}catch(error){return s026PrepareEdgeWorkflow(s026NormalizeInstructionData(s026Clone(S026_DEFAULT)));}}
-function s026Save(){s026SyncAllProjectMetrics();try{localStorage.setItem(S026_STORAGE_KEY,JSON.stringify(s026State));}catch(error){}s026RenderAll();}
-function s026Reset(){s026State=s026PrepareEdgeWorkflow(s026Clone(S026_DEFAULT));s026SelectedProject=s026State.projects[0].id;s026Save();toast('已重置为本地演示数据');}
+function s026Save(){s026SyncAllProjectMetrics();s026PersistState();s026RenderAll();}
+function s026Reset(){s026State=s026PrepareEdgeWorkflow(s026Clone(S026_DEFAULT));s026MergeAgentPlans();s026SelectedProject=s026State.projects[0].id;s026Save();toast('已重置为本地演示数据');}
 function s026Esc(value){return String(value==null?'':value).replace(/[&<>\"']/g,function(char){return {'&':'&amp;','<':'&lt;','>':'&gt;','\"':'&quot;',"'":'&#39;'}[char];});}
 function s026InstructionIteration(instruction){return instruction&&instruction.iteration||'目标态';}
 function s026MirrorValue(version){return version&&version.image?1:0;}
@@ -802,7 +969,7 @@ document.addEventListener('scroll',s026HideTooltip,true);
 document.addEventListener('keydown',function(event){if(event.key==='Escape')s026HideTooltip();});
 function s026PlanProgress(done,total){var percent=total?Math.min(100,Math.round(done/total*100)):0,over=done>total,delta=Math.abs(total-done).toFixed(1);return '<div class="s026-plan-progress '+(over?'is-over':'is-under')+'"><b>'+Number(done).toFixed(1)+'/'+Number(total)+'h</b><div class="s026-progress-track"><i style="width:'+percent+'%"></i></div><small>'+(over?'超目标 ':done===total?'已达目标 ': '距目标 ')+(done===total?'':delta+'h')+'</small></div>';}
 function s026Progress(done,total){var percent=total?Math.min(100,Math.round(done/total*100)):0,over=done>total,remaining=Math.abs(total-done).toFixed(1);return '<div class="s026-progress '+(over?'is-over':'is-under')+'"><div class="s026-progress-track"><i style="width:'+percent+'%"></i></div><span class="s026-progress-meta"><b>'+s026Esc(Number(done).toFixed(1))+' / '+s026Esc(Number(total).toFixed(1))+' h</b><small>'+(over?'超出目标 '+remaining+' h':'距目标 '+remaining+' h')+'</small></span></div>';}
-function s026ApplyPageMode(){var paneMode=S026_PAGE_MODE==='plan-detail'&&s026PageParams.get('tab')==='basic'?'plan-basic':S026_PAGE_MODE;document.querySelectorAll('.s026-view-pane').forEach(function(pane){pane.classList.toggle('active',pane.dataset.pane===paneMode);});document.querySelectorAll('.s026-subpane').forEach(function(pane){pane.classList.toggle('active',pane.dataset.instructionPane===S026_INSTRUCTION_SECTION);});}
+function s026ApplyPageMode(){var paneMode=S026_PAGE_MODE==='plan-detail'&&(s026PageParams.get('tab')==='basic'||s026IsAgentPlan(s026CurrentProject()))?'plan-basic':S026_PAGE_MODE;document.querySelectorAll('.s026-view-pane').forEach(function(pane){pane.classList.toggle('active',pane.dataset.pane===paneMode);});document.querySelectorAll('.s026-subpane').forEach(function(pane){pane.classList.toggle('active',pane.dataset.instructionPane===S026_INSTRUCTION_SECTION);});}
 function s026SwitchProjectTab(button,pane){document.querySelectorAll('.s026-project-tab').forEach(function(item){item.classList.toggle('active',item===button);});document.querySelectorAll('.s026-project-pane').forEach(function(item){item.classList.toggle('active',item.dataset.projectPane===pane);});}
 function s026Modal(title,body,foot,wide,headActions){document.getElementById('s026ModalTitle').textContent=title;document.getElementById('s026ModalHeadActions').innerHTML=headActions||'';document.getElementById('s026ModalBody').innerHTML=body;document.getElementById('s026ModalFoot').innerHTML=foot||'<button class="s026-btn" onclick="s026CloseModal()">关闭</button>';document.getElementById('s026Modal').classList.toggle('wide',!!wide);document.getElementById('s026ModalMask').classList.add('active');}
 function s026CloseModal(event){
@@ -1077,44 +1244,129 @@ function s026SyncProjectMetrics(project){
   var suppliers=s026State.suppliers.filter(function(item){return item.projectId===project.id;});project.supplierCount=suppliers.length;project.enabledSuppliers=suppliers.filter(function(item){return item.status==='启用';}).length;
 }
 function s026SyncAllProjectMetrics(){s026State.projects.forEach(s026SyncProjectMetrics);}
-function s026PlanActions(plan){var actions=[];if(plan.status==='待发布'){actions.push('<button class="s026-btn link" onclick="s026RequestPlanStatus(\''+plan.id+'\',\'上线\',\'发布\')">发布</button>');actions.push('<button class="s026-btn link" onclick="s026RequestPlanDelete(\''+plan.id+'\')">删除</button>');}if(plan.status==='下线')actions.push('<button class="s026-btn link" onclick="s026RequestPlanStatus(\''+plan.id+'\',\'上线\',\'上线\')">上线</button>');if(plan.status==='暂停'||plan.status==='上线')actions.push('<button class="s026-btn link" onclick="s026RequestPlanStatus(\''+plan.id+'\',\'下线\',\'下线\')">下线</button>');return actions.join('')||'—';}
+function s026PlanActions(plan){var actions=[];if(plan.status==='待发布'){actions.push('<button class="s026-btn link" onclick="s026RequestPlanStatus(\''+plan.id+'\',\'上线\',\'发布\')">发布</button>');if(!plan.serverBacked)actions.push('<button class="s026-btn link" onclick="s026RequestPlanDelete(\''+plan.id+'\')">删除</button>');}if(plan.status==='下线')actions.push('<button class="s026-btn link" onclick="s026RequestPlanStatus(\''+plan.id+'\',\'上线\',\'上线\')">上线</button>');if(plan.status==='暂停'||plan.status==='上线')actions.push('<button class="s026-btn link" onclick="s026RequestPlanStatus(\''+plan.id+'\',\'下线\',\'下线\')">下线</button>');return actions.join('')||'—';}
 function s026PlanDetailActionButtons(plan){if(plan.status==='待发布')return '<button class="s026-btn primary" onclick="s026RequestPlanStatus(\''+plan.id+'\',\'上线\',\'发布\')">发布</button>';if(plan.status==='下线')return '<button class="s026-btn primary" onclick="s026RequestPlanStatus(\''+plan.id+'\',\'上线\',\'上线\')">上线</button>';if(plan.status==='暂停'||plan.status==='上线')return '<button class="s026-btn danger" onclick="s026RequestPlanStatus(\''+plan.id+'\',\'下线\',\'下线\')">下线</button>';return '';}
 function s026QueryPlanList(){s026PlanListFilters={idQuery:(document.getElementById('s026PlanIdQuery').value||'').trim().toLowerCase(),nameQuery:(document.getElementById('s026PlanNameQuery').value||'').trim().toLowerCase(),type:document.getElementById('s026PlanType').value,scene:document.getElementById('s026PlanScene').value,status:document.getElementById('s026PlanStatusFilter').value};s026RenderPlanList();}
 function s026RenderPlanList(){
   var idQuery=s026PlanListFilters.idQuery,nameQuery=s026PlanListFilters.nameQuery,type=s026PlanListFilters.type,scene=s026PlanListFilters.scene,status=s026PlanListFilters.status;
   var items=s026State.projects.filter(function(plan){s026SyncProjectMetrics(plan);return (!idQuery||plan.id.toLowerCase().indexOf(idQuery)>=0)&&(!nameQuery||plan.name.toLowerCase().indexOf(nameQuery)>=0)&&(!type||(plan.type||'指令包采集')===type)&&(!scene||plan.scene===scene)&&(!status||plan.status===status);});
-  document.getElementById('s026PlanRows').innerHTML=items.length?items.map(function(plan){return '<tr><td><button class="s026-project-link s026-code" onclick="s026OpenPlanDetail(\''+plan.id+'\')">'+plan.id+'</button></td><td><button class="s026-project-link" onclick="s026OpenPlanDetail(\''+plan.id+'\')">'+s026Esc(plan.name)+'</button></td><td>'+s026Esc(plan.type||'指令包采集')+'</td><td>'+s026Esc(plan.scene)+'</td><td>'+s026Status(plan.status)+'</td><td>'+s026Esc(plan.creator||'系统')+'<span class="s026-small">'+s026Esc(plan.created)+'</span></td><td><div class="s026-actions">'+s026PlanActions(plan)+'</div></td></tr>';}).join(''):'<tr><td colspan="7"><div class="s026-empty">没有匹配的采集方案</div></td></tr>';
+  document.getElementById('s026PlanRows').innerHTML=items.length?items.map(function(plan){return '<tr><td><button class="s026-project-link s026-code" onclick="s026OpenPlanDetail(\''+plan.id+'\')">'+plan.id+'</button></td><td><button class="s026-project-link" onclick="s026OpenPlanDetail(\''+plan.id+'\')">'+s026Esc(plan.name)+'</button></td><td>'+s026Esc(!plan.type||plan.type==='指令包采集'?'标准化指令包模式':plan.type)+'</td><td>'+s026Esc(plan.scene)+'</td><td>'+s026Status(plan.status)+'</td><td>'+s026Esc(plan.creator||'系统')+'<span class="s026-small">'+s026Esc(plan.created)+'</span></td><td><div class="s026-actions">'+s026PlanActions(plan)+'</div></td></tr>';}).join(''):'<tr><td colspan="7"><div class="s026-empty">没有匹配的采集方案</div></td></tr>';
 }
 function s026ResetPlanFilter(){document.getElementById('s026PlanIdQuery').value='';document.getElementById('s026PlanNameQuery').value='';document.getElementById('s026PlanType').value='';document.getElementById('s026PlanScene').value='';document.getElementById('s026PlanStatusFilter').value='';s026PlanListFilters={idQuery:'',nameQuery:'',type:'',scene:'',status:''};s026RenderPlanList();}
 function s026SupplierAssignedPlans(){var assignments=s026State.supplierPlanAssignments||[];return assignments.filter(function(item){return item.supplierId===s026SupplierCurrentId;}).map(function(assignment){var plan=s026State.projects.find(function(item){return item.id===assignment.projectId;});return plan&&['上线','暂停','下线'].indexOf(plan.status)>=0?{plan:plan,assignment:assignment}:null;}).filter(Boolean);}
 function s026QuerySupplierPlans(){s026SupplierPlanFilters={idQuery:(document.getElementById('s026SupplierPlanIdQuery').value||'').trim().toLowerCase(),nameQuery:(document.getElementById('s026SupplierPlanNameQuery').value||'').trim().toLowerCase(),status:document.getElementById('s026SupplierPlanStatus').value};s026RenderSupplierPlans();}
 function s026ResetSupplierPlanFilters(){document.getElementById('s026SupplierPlanIdQuery').value='';document.getElementById('s026SupplierPlanNameQuery').value='';document.getElementById('s026SupplierPlanStatus').value='';s026SupplierPlanFilters={idQuery:'',nameQuery:'',status:''};s026RenderSupplierPlans();}
 function s026OpenSupplierPlanDetail(id){window.location.href='/data/collection-plans/assigned/detail?id='+encodeURIComponent(id);}
-function s026RenderSupplierPlans(){var body=document.getElementById('s026SupplierPlanRows');if(!body)return;var filters=s026SupplierPlanFilters,items=s026SupplierAssignedPlans().filter(function(row){var plan=row.plan;return (!filters.idQuery||plan.id.toLowerCase().indexOf(filters.idQuery)>=0)&&(!filters.nameQuery||plan.name.toLowerCase().indexOf(filters.nameQuery)>=0)&&(!filters.status||plan.status===filters.status);});body.innerHTML=items.length?items.map(function(row){var plan=row.plan;return '<tr><td><span class="s026-code">'+plan.id+'</span></td><td><span class="s026-name">'+s026Esc(plan.name)+'</span></td><td>'+s026Esc(plan.type||'指令包采集')+'</td><td>'+s026Esc(plan.scene)+'</td><td>'+s026Status(plan.status)+'</td><td><button class="s026-btn link" onclick="s026OpenSupplierPlanDetail(\''+plan.id+'\')">查看</button></td></tr>';}).join(''):'<tr><td colspan="6"><div class="s026-empty">暂无已分配的采集方案</div></td></tr>';}
+function s026RenderSupplierPlans(){var body=document.getElementById('s026SupplierPlanRows');if(!body)return;var filters=s026SupplierPlanFilters,items=s026SupplierAssignedPlans().filter(function(row){var plan=row.plan;return (!filters.idQuery||plan.id.toLowerCase().indexOf(filters.idQuery)>=0)&&(!filters.nameQuery||plan.name.toLowerCase().indexOf(filters.nameQuery)>=0)&&(!filters.status||plan.status===filters.status);});body.innerHTML=items.length?items.map(function(row){var plan=row.plan;return '<tr><td><span class="s026-code">'+plan.id+'</span></td><td><span class="s026-name">'+s026Esc(plan.name)+'</span></td><td>'+s026Esc(!plan.type||plan.type==='指令包采集'?'标准化指令包模式':plan.type)+'</td><td>'+s026Esc(plan.scene)+'</td><td>'+s026Status(plan.status)+'</td><td><button class="s026-btn link" onclick="s026OpenSupplierPlanDetail(\''+plan.id+'\')">查看</button></td></tr>';}).join(''):'<tr><td colspan="6"><div class="s026-empty">暂无已分配的采集方案</div></td></tr>';}
 function s026RenderSupplierPlanDetail(){var container=document.getElementById('s026SupplierPlanPackages');if(!container)return;var planId=s026PageParams.get('id'),assigned=s026SupplierAssignedPlans().find(function(row){return row.plan.id===planId;});if(!assigned){container.innerHTML='<div class="s026-empty">该采集方案未分配给当前供应商</div>';return;}var plan=assigned.plan,refs=s026State.projectPackages.filter(function(item){return item.projectId===plan.id&&['上线','暂停','下线'].indexOf(item.status)>=0;}),rows=refs.map(function(reference){var item=s026State.packages.find(function(pkg){return pkg.id===reference.packageId;});if(!item)return '';var counts=s026PlanPackageCounts(reference,item);return '<tr><td><span class="s026-code">'+s026PackageDisplayId(item.id)+'</span></td><td><span class="s026-name">'+s026Esc(s026PlanPackageDisplayName(reference,item))+'</span></td><td>'+s026Esc(item.zone)+'</td><td>'+s026Status(reference.status)+'</td><td>'+counts.total+'</td><td>'+s026Esc(s026PlanPackageProps(item))+'</td></tr>';}).join('');container.innerHTML='<div class="s026-table-wrap"><table class="s026-table" style="min-width:960px"><thead><tr><th>指令包 ID</th><th>指令包名称</th><th>工作区</th><th>状态</th><th>指令数</th><th>道具</th></tr></thead><tbody>'+(rows||'<tr><td colspan="6"><div class="s026-empty">暂无可查看的指令包</div></td></tr>')+'</tbody></table></div>';}
+function s026IsAgentPlan(plan){return plan?.type===S026_AGENT_MODE;}
+function s026MergeAgentPlans(){
+  var mapped=s026ServerPlans.map(function(plan){return {
+    id:plan.id,name:plan.name,type:S026_AGENT_MODE,scene:plan.scene,status:plan.status,
+    agentTarget:plan.target,agentSuppliers:plan.suppliers,configured:true,serverBacked:true
+  };});
+  var serverIds=new Set(mapped.map(function(plan){return plan.id;}));
+  s026ServerPlans.forEach(function(plan){
+    s026State.schemes=s026State.schemes.filter(function(row){return row.projectId!==plan.id;});
+    var schemes=plan.strategies||[{version:'V1',status:'上线',perInstruction:plan.target,skipLimit:'无限制',perHouse:1}];
+    schemes.forEach(function(row){s026State.schemes.push(Object.assign({projectId:plan.id},row));});
+    s026State.suppliers=s026State.suppliers.filter(function(row){return row.projectId!==plan.id;});
+    plan.suppliers.forEach(function(id){
+      var supplier=s026State.supplierLibrary.find(function(row){return row.id==='SUP-DEMO-0'+id;});
+      if(supplier)s026State.suppliers.push({projectId:plan.id,id:supplier.id,name:supplier.name,status:'启用'});
+    });
+  });
+  s026State.projects=s026State.projects.filter(function(plan){return !plan.serverBacked&&!serverIds.has(plan.id);}).concat(mapped);
+}
+function s026AgentConfigVisibility(plan){
+  var agent=s026IsAgentPlan(plan);
+  document.querySelectorAll('[data-agent-hidden]').forEach(function(element){element.hidden=agent;});
+  var help=document.getElementById('s026PlanBaseHelp');
+  help.textContent=agent?'完成后可继续配置策略和供应商':'完成后可继续配置指令包、策略和供应商';
+  document.getElementById('s026SaveAgentBase').hidden=!plan.serverBacked;
+
+}
+async function s026CommitAgentPlan(plan, changes, button){
+  if(button?.disabled)return false;
+  if(button)button.disabled=true;
+  var strategies=s026State.schemes.filter(function(row){return row.projectId===plan.id;});
+  var online=strategies.find(function(row){return row.status==='上线';});
+  var suppliers=s026State.suppliers.filter(function(row){return row.projectId===plan.id;}).map(function(row){return row.id.slice(-2);});
+  var body=Object.assign({
+    id:plan.serverBacked?plan.id:undefined,name:plan.name,scene:plan.scene,
+    target:online?.perInstruction||plan.agentTarget||1,suppliers:suppliers,strategies:strategies,status:plan.status
+  },changes);
+  try{
+    var response=await fetch('/api/post-training-collection/agent/plans',{
+      method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)
+    });
+    var data=await response.json();
+    if(!response.ok)throw Error(data.error||'采集方案保存失败');
+    var saved=data.plan, oldId=plan.id;
+    Object.assign(plan,{id:saved.id,name:saved.name,scene:saved.scene,status:saved.status,
+      agentTarget:saved.target,agentSuppliers:saved.suppliers,serverBacked:true});
+    s026ServerPlans=[saved].concat(s026ServerPlans.filter(function(item){return item.id!==saved.id;}));
+    if(oldId!==saved.id){
+      [s026State.schemes,s026State.suppliers,s026State.supplierPlanAssignments||[]].forEach(function(rows){
+        rows.forEach(function(row){if(row.projectId===oldId)row.projectId=saved.id;});
+      });
+    }
+    if(s026SelectedProject===oldId)s026SelectedProject=saved.id;
+    if(oldId!==saved.id&&s026PageParams.get('id')===oldId){
+      s026PageParams.set('id',saved.id);
+      history.replaceState(null,'',location.pathname+'?'+s026PageParams.toString()+location.hash);
+    }
+    return true;
+  }catch(error){toast(error.message);return false;}
+  finally{if(button)button.disabled=false;}
+}
+async function s026SaveAgentBase(button){
+  var plan=s026CurrentProject(),input=document.getElementById('s026PlanBaseName');
+  if(!input.reportValidity()||!input.value.trim())return;
+  if(await s026CommitAgentPlan(plan,{name:input.value.trim()},button)){
+    s026Save();toast('基础信息已保存');
+  }
+}
+function s026PlanConfigSnapshot(keys){
+  return Object.fromEntries(keys.map(function(key){return [key,s026Clone(s026State[key]||[])];}));
+}
+async function s026SyncPlanConfig(snapshot){
+  var plan=s026CurrentProject();
+  if(!plan.serverBacked || await s026CommitAgentPlan(plan,{},null))return true;
+  Object.assign(s026State,snapshot);
+  s026RenderPlanSurfaces();
+  return false;
+}
 function s026OpenPlanCreate(){s026CreatePlan();}
 function s026CreatePlan(){var maxNumber=Math.max.apply(null,s026State.projects.map(function(item){return Number(item.id.replace(/^CP26/,''))||0;})),id='CP26'+String(maxNumber+1).padStart(4,'0');s026State.projects.unshift({id:id,name:'',type:'指令包采集',scene:'',status:'待发布',configured:false,scheme:'—',packageCount:0,supplierCount:0,enabledSuppliers:0,creator:'当前演示用户',created:s026Now()});s026SelectedProject=id;s026Save();window.location.href='/data/collection-plans/detail?id='+encodeURIComponent(id)+'&tab=basic';}
 function s026OpenPlanDetail(id){window.location.href='/data/collection-plans/detail?id='+encodeURIComponent(id);}
 function s026PlanConfigured(plan){return !!(plan&&plan.configured!==false&&plan.name&&plan.scene);}
-function s026RequestPlanStatus(id,next,label){var plan=s026State.projects.find(function(item){return item.id===id;});if(next==='上线'&&plan&&plan.status==='待发布'&&!s026PlanConfigured(plan)){toast('发布前请先填写完整基础信息');return;}s026Modal('确认'+label,'确认将采集方案 <b>'+s026Esc(id)+'</b> '+label+'？','<button class="s026-btn" onclick="s026CloseModal()">取消</button><button class="s026-btn primary" onclick="s026SetPlanStatus(\''+id+'\',\''+next+'\',\''+label+'\')">确认'+label+'</button>');}
-function s026SetPlanStatus(id,next,label){var plan=s026State.projects.find(function(item){return item.id===id;});if(!plan)return;plan.status=next;s026CloseModal();s026Save();toast('采集方案已'+label);}
+function s026RequestPlanStatus(id,next,label){var plan=s026State.projects.find(function(item){return item.id===id;});if(next==='上线'&&plan&&!s026PlanConfigured(plan)){toast('发布前请先填写完整基础信息');return;}if(next==='上线'&&s026IsAgentPlan(plan)&&!s026State.schemes.some(function(row){return row.projectId===plan.id&&row.status==='上线';})){toast('请先发布采集策略');return;}s026Modal('确认'+label,'确认将采集方案 <b>'+s026Esc(id)+'</b> '+label+'？','<button class="s026-btn" onclick="s026CloseModal()">取消</button><button class="s026-btn primary" onclick="s026SetPlanStatus(\''+id+'\',\''+next+'\',\''+label+'\')">确认'+label+'</button>');}
+async function s026SetPlanStatus(id,next,label){var plan=s026State.projects.find(function(item){return item.id===id;});if(!plan)return;
+  if(s026IsAgentPlan(plan)){
+    var button=document.querySelector('#s026ModalFoot .primary');
+    if(!await s026CommitAgentPlan(plan,{status:next},button))return;
+  }else plan.status=next;
+  s026CloseModal();s026Save();toast('采集方案已'+label);
+}
 function s026RequestPlanDelete(id){s026Modal('确认删除','仅待发布采集方案支持删除。确认删除 <b>'+s026Esc(id)+'</b>？','<button class="s026-btn" onclick="s026CloseModal()">取消</button><button class="s026-btn danger" onclick="s026DeletePlan(\''+id+'\')">确认删除</button>');}
-function s026DeletePlan(id){var plan=s026State.projects.find(function(item){return item.id===id;});if(!plan||plan.status!=='待发布')return;s026State.projects=s026State.projects.filter(function(item){return item.id!==id;});s026State.schemes=s026State.schemes.filter(function(item){return item.projectId!==id;});s026State.projectInstructions=s026State.projectInstructions.filter(function(item){return item.projectId!==id;});s026State.projectPackages=s026State.projectPackages.filter(function(item){return item.projectId!==id;});s026State.suppliers=s026State.suppliers.filter(function(item){return item.projectId!==id;});s026SelectedProject=(s026State.projects[0]||{}).id;s026CloseModal();s026Save();toast('待发布采集方案已删除');}
+function s026DeletePlan(id){var plan=s026State.projects.find(function(item){return item.id===id;});if(!plan||plan.serverBacked||plan.status!=='待发布')return;s026State.projects=s026State.projects.filter(function(item){return item.id!==id;});s026State.schemes=s026State.schemes.filter(function(item){return item.projectId!==id;});s026State.projectInstructions=s026State.projectInstructions.filter(function(item){return item.projectId!==id;});s026State.projectPackages=s026State.projectPackages.filter(function(item){return item.projectId!==id;});s026State.suppliers=s026State.suppliers.filter(function(item){return item.projectId!==id;});s026SelectedProject=(s026State.projects[0]||{}).id;s026CloseModal();s026Save();toast('待发布采集方案已删除');}
 function s026RenderPlanSurfaces(){
   var plan=s026CurrentProject();if(!plan)return;s026SyncProjectMetrics(plan);
   if(['plan-detail','plan-strategies','plan-suppliers'].indexOf(S026_PAGE_MODE)>=0){document.querySelector('.s026-head h1').textContent='采集方案详情';document.querySelector('.s026-head p').textContent='';document.getElementById('s026DetailStatus').innerHTML=s026Status(plan.status);}
+  s026AgentConfigVisibility(plan);
   var detailActions=document.getElementById('s026PlanDetailActions');if(detailActions)detailActions.innerHTML=s026PlanDetailActionButtons(plan);
-  var configured=s026PlanConfigured(plan),published=plan.status!=='待发布',nameInput=document.getElementById('s026PlanBaseName'),typeInput=document.getElementById('s026PlanBaseType'),sceneInput=document.getElementById('s026PlanBaseScene');if(nameInput){nameInput.value=plan.name||'';typeInput.value=plan.type||'指令包采集';sceneInput.value=plan.scene||'';typeInput.disabled=published;sceneInput.disabled=published;}
+  var configured=s026PlanConfigured(plan),published=plan.status!=='待发布',nameInput=document.getElementById('s026PlanBaseName'),typeInput=document.getElementById('s026PlanBaseType'),sceneInput=document.getElementById('s026PlanBaseScene');if(nameInput){nameInput.value=plan.name||'';typeInput.value=plan.type||'指令包采集';sceneInput.querySelector('[data-agent-scene]')?.remove();if(plan.scene&&!Array.from(sceneInput.options).some(function(option){return option.value===plan.scene;})){var sceneOption=new Option(plan.scene,plan.scene);sceneOption.dataset.agentScene='';sceneInput.add(sceneOption);}sceneInput.value=plan.scene||'';typeInput.disabled=published||plan.serverBacked;sceneInput.disabled=published||plan.serverBacked;}
   document.querySelectorAll('.s026PlanLockedNav').forEach(function(button){button.disabled=!configured;button.title=configured?'':'请先填写完整基础信息';});
   ['s026BackToPlanFromStrategy','s026BackToPlanFromSupplier','s026BackToPlanFromPackage'].forEach(function(id){var link=document.getElementById(id);if(link)link.href='/data/collection-plans/detail?id='+encodeURIComponent(plan.id);});
   s026RenderPlanPackages();s026RenderPlanInstructions();s026RenderPlanListMode();s026RenderStrategies();s026RenderPlanSuppliers();s026RenderPlanPackageDetail();
 }
 function s026OpenPlanBasic(){window.location.href='/data/collection-plans/detail?id='+encodeURIComponent(s026CurrentProject().id)+'&tab=basic';}
 function s026RequirePlanConfigured(){if(s026PlanConfigured(s026CurrentProject()))return true;toast('请先填写完整基础信息');return false;}
-function s026OpenPlanPackages(){if(!s026RequirePlanConfigured())return;window.location.href='/data/collection-plans/detail?id='+encodeURIComponent(s026CurrentProject().id);}
+function s026OpenPlanPackages(){if(s026IsAgentPlan(s026CurrentProject())||!s026RequirePlanConfigured())return;window.location.href='/data/collection-plans/detail?id='+encodeURIComponent(s026CurrentProject().id);}
 function s026OpenPlanStrategies(){if(!s026RequirePlanConfigured())return;window.location.href='/data/collection-plans/strategies?id='+encodeURIComponent(s026CurrentProject().id);}
 function s026OpenPlanSuppliers(){if(!s026RequirePlanConfigured())return;window.location.href='/data/collection-plans/suppliers?id='+encodeURIComponent(s026CurrentProject().id);}
-function s026SavePlanBase(){var plan=s026CurrentProject(),name=document.getElementById('s026PlanBaseName').value.trim(),type=document.getElementById('s026PlanBaseType').value,scene=document.getElementById('s026PlanBaseScene').value,published=plan.status!=='待发布';if(!name||name.length>100){toast('请输入 1 至 100 字符的采集方案名称');return;}if(s026State.projects.some(function(item){return item!==plan&&item.name===name;})){toast('采集方案名称已存在');return;}if(!published&&!scene){toast('请选择采集方案场景');return;}if(published){type=plan.type;scene=plan.scene;}var values={name:name,type:type,scene:scene},scopeChanged=plan.scene&&plan.scene!==scene,packageCount=s026ProjectPackageIds(plan.id).length;if(scopeChanged&&packageCount){s026PendingPlanBase=values;s026Modal('更改采集方案场景','修改场景后，已导入的 <b>'+packageCount+'</b> 个指令包将被删除。是否继续？','<button class="s026-btn" onclick="s026CancelPlanBaseChange()">取消</button><button class="s026-btn danger" onclick="s026ConfirmPlanBaseChange()">删除并保存</button>');return;}s026ApplyPlanBase(values,false);}
+function s026SavePlanBase(){var plan=s026CurrentProject(),name=document.getElementById('s026PlanBaseName').value.trim(),type=document.getElementById('s026PlanBaseType').value,scene=document.getElementById('s026PlanBaseScene').value,published=plan.status!=='待发布';if(!name||name.length>100){toast('请输入 1 至 100 字符的采集方案名称');return;}if(s026State.projects.some(function(item){return item!==plan&&item.name===name;})){toast('采集方案名称已存在');return;}if(!published&&!scene){toast('请选择采集方案场景');return;}if(published){type=plan.type;scene=plan.scene;}var values={name:name,type:type,scene:scene},scopeChanged=plan.scene&&(plan.scene!==scene||plan.type!==type),packageCount=s026ProjectPackageIds(plan.id).length;if(scopeChanged&&packageCount){s026PendingPlanBase=values;s026Modal('更改采集方案范围','修改场景或类型后，已导入的 <b>'+packageCount+'</b> 个指令包将被删除。是否继续？','<button class="s026-btn" onclick="s026CancelPlanBaseChange()">取消</button><button class="s026-btn danger" onclick="s026ConfirmPlanBaseChange()">删除并保存</button>');return;}s026ApplyPlanBase(values,false);}
 function s026ApplyPlanBase(values,clearPackages){var plan=s026CurrentProject();plan.name=values.name;plan.type=values.type;plan.scene=values.scene;plan.configured=true;if(clearPackages){s026State.projectPackages=s026State.projectPackages.filter(function(item){return item.projectId!==plan.id;});s026State.projectInstructions=s026State.projectInstructions.filter(function(item){return item.projectId!==plan.id;});}s026CloseModal();s026Save();toast(clearPackages?'基础信息已保存，已导入指令包已删除':'基础信息已保存');}
 function s026ConfirmPlanBaseChange(){if(!s026PendingPlanBase)return;var values=s026PendingPlanBase;s026PendingPlanBase=null;s026ApplyPlanBase(values,true);}
 function s026OpenEdgeApp(){var plan=s026CurrentProject(),hasActive=!!s026State.edge.activePackage&&s026State.edge.activeProjectId===plan.id&&s026ProjectPackageIds(plan.id).indexOf(s026State.edge.activePackage)>=0;if(plan.status==='下线'&&!hasActive){toast('下线采集方案不可关联新任务');return;}window.location.href='/data/edge-collection?project='+encodeURIComponent(plan.id);}
@@ -1183,12 +1435,12 @@ function s026ReadStrategyConfig(){var skip=s026ReadStrategyLimit('s026StrategySk
 function s026StrategyConfigText(item){return '跳过 '+item.skipLimit+' / 每人每天 · 单条采集 '+item.perInstruction+' · 单任务相同指令 '+item.perHouse;}
 function s026RenderStrategies(){var plan=s026CurrentProject(),rows=s026State.schemes.filter(function(item){return item.projectId===plan.id;}).map(function(item){var actions=[];if(item.status==='待发布')actions.push('<button class="s026-btn link" onclick="s026OpenStrategyEdit(\''+item.version+'\')">编辑</button><button class="s026-btn link" onclick="s026RequestStrategyPublish(\''+item.version+'\')">发布</button><button class="s026-btn link" onclick="s026DeleteStrategy(\''+item.version+'\')">删除</button>');if(item.status==='下线')actions.push('<button class="s026-btn link" onclick="s026RequestStrategyPublish(\''+item.version+'\')">上线</button>');if(item.status==='上线')actions.push('<button class="s026-btn link" onclick="s026SetStrategyStatus(\''+item.version+'\',\'下线\')">下线</button>');return '<tr><td><span class="s026-code">'+item.version+'</span></td><td>'+s026Status(item.status)+'</td><td>'+s026Esc(s026StrategyConfigText(item))+'</td><td>'+s026Esc(item.creator||'系统')+'<span class="s026-small">'+s026Esc(item.created)+'</span></td><td>'+s026Esc(item.publisher||'—')+'<span class="s026-small">'+s026Esc(item.published||'—')+'</span></td><td><div class="s026-actions">'+actions.join('')+'</div></td></tr>';}).join('');document.getElementById('s026StrategyTable').innerHTML='<div class="s026-table-wrap"><table class="s026-table s026-fixed-actions" style="min-width:1250px"><thead><tr><th>版本号</th><th>状态</th><th>策略配置</th><th>创建人及创建时间</th><th>发布人及发布时间</th><th>操作</th></tr></thead><tbody>'+(rows||'<tr><td colspan="6"><div class="s026-empty">当前采集方案尚无采集策略</div></td></tr>')+'</tbody></table></div>';}
 function s026OpenStrategyCreate(){var plan=s026CurrentProject();if(s026State.schemes.some(function(item){return item.projectId===plan.id&&item.status==='待发布';})){toast('当前采集方案已有待发布策略');return;}var versions=s026State.schemes.filter(function(item){return item.projectId===plan.id;}).map(function(item){return Number(item.version.slice(1))||0;}),next=versions.length?Math.max.apply(null,versions)+1:1,item={version:'V'+next,skipLimit:'无限制',perInstruction:1,perHouse:1};s026OpenDrawer('新建采集策略','<div class="s026-drawer-form">'+s026StrategyForm(item)+'<div class="s026-drawer-form-foot"><button class="s026-btn" onclick="s026CloseDrawer()">取消</button><button class="s026-btn primary" onclick="s026CreateStrategy(\''+item.version+'\')">创建</button></div></div>');}
-function s026CreateStrategy(version){var config=s026ReadStrategyConfig();if(!config)return;s026State.schemes.push({projectId:s026CurrentProject().id,version:version,status:'待发布',skipLimit:config.skipLimit,perInstruction:config.perInstruction,perHouse:config.perHouse,creator:'当前演示用户',created:s026Now(),publisher:'—',published:'—'});s026CloseDrawer();s026Save();toast('待发布采集策略已创建');}
+async function s026CreateStrategy(version){var snapshot=s026PlanConfigSnapshot(['schemes']);var config=s026ReadStrategyConfig();if(!config)return;s026State.schemes.push({projectId:s026CurrentProject().id,version:version,status:'待发布',skipLimit:config.skipLimit,perInstruction:config.perInstruction,perHouse:config.perHouse,creator:'当前演示用户',created:s026Now(),publisher:'—',published:'—'});if(!await s026SyncPlanConfig(snapshot))return;s026CloseDrawer();s026Save();toast('待发布采集策略已创建');}
 function s026OpenStrategyEdit(version){var item=s026State.schemes.find(function(row){return row.projectId===s026CurrentProject().id&&row.version===version;});if(!item||item.status!=='待发布')return;s026OpenDrawer('编辑采集策略 '+version,'<div class="s026-drawer-form">'+s026StrategyForm(item)+'<div class="s026-drawer-form-foot"><button class="s026-btn" onclick="s026CloseDrawer()">取消</button><button class="s026-btn primary" onclick="s026SaveStrategy(\''+version+'\')">保存</button></div></div>');}
-function s026SaveStrategy(version){var config=s026ReadStrategyConfig(),item=s026State.schemes.find(function(row){return row.projectId===s026CurrentProject().id&&row.version===version;});if(!config||!item)return;item.skipLimit=config.skipLimit;item.perInstruction=config.perInstruction;item.perHouse=config.perHouse;s026CloseDrawer();s026Save();toast('采集策略已保存');}
+async function s026SaveStrategy(version){var snapshot=s026PlanConfigSnapshot(['schemes']);var config=s026ReadStrategyConfig(),item=s026State.schemes.find(function(row){return row.projectId===s026CurrentProject().id&&row.version===version;});if(!config||!item)return;item.skipLimit=config.skipLimit;item.perInstruction=config.perInstruction;item.perHouse=config.perHouse;if(!await s026SyncPlanConfig(snapshot))return;s026CloseDrawer();s026Save();toast('采集策略已保存');}
 function s026RequestStrategyPublish(version){var plan=s026CurrentProject(),online=s026State.schemes.find(function(item){return item.projectId===plan.id&&item.status==='上线'&&item.version!==version;}),warning=online?'<div class="s026-notice">当前 '+online.version+' 已上线，确认后将自动下线。</div>':'';s026Modal('确认上线策略','确认上线采集策略 <b>'+s026Esc(version)+'</b>？'+warning,'<button class="s026-btn" onclick="s026CloseModal()">取消</button><button class="s026-btn primary" onclick="s026SetStrategyStatus(\''+version+'\',\'上线\')">确认上线</button>');}
-function s026SetStrategyStatus(version,next){var plan=s026CurrentProject(),target=s026State.schemes.find(function(item){return item.projectId===plan.id&&item.version===version;});if(!target)return;if(next==='上线'){s026State.schemes.forEach(function(item){if(item.projectId===plan.id&&item.status==='上线')item.status='下线';});target.publisher='当前演示用户';target.published=s026Now();}target.status=next;s026CloseModal();s026Save();toast('采集策略已'+next);}
-function s026DeleteStrategy(version){var plan=s026CurrentProject(),item=s026State.schemes.find(function(row){return row.projectId===plan.id&&row.version===version;});if(!item||item.status!=='待发布')return;s026State.schemes=s026State.schemes.filter(function(row){return row!==item;});s026Save();toast('待发布采集策略已删除');}
+async function s026SetStrategyStatus(version,next){var snapshot=s026PlanConfigSnapshot(['schemes']);var plan=s026CurrentProject(),target=s026State.schemes.find(function(item){return item.projectId===plan.id&&item.version===version;});if(!target)return;if(next==='上线'){s026State.schemes.forEach(function(item){if(item.projectId===plan.id&&item.status==='上线')item.status='下线';});target.publisher='当前演示用户';target.published=s026Now();}target.status=next;if(!await s026SyncPlanConfig(snapshot))return;s026CloseModal();s026Save();toast('采集策略已'+next);}
+async function s026DeleteStrategy(version){var snapshot=s026PlanConfigSnapshot(['schemes']);var plan=s026CurrentProject(),item=s026State.schemes.find(function(row){return row.projectId===plan.id&&row.version===version;});if(!item||item.status!=='待发布')return;s026State.schemes=s026State.schemes.filter(function(row){return row!==item;});if(!await s026SyncPlanConfig(snapshot))return;s026Save();toast('待发布采集策略已删除');}
 
 function s026QueryPlanSuppliers(){s026SupplierFilters={nameQuery:(document.getElementById('s026SupplierNameQuery').value||'').trim().toLowerCase()};s026RenderPlanSuppliers();}
 function s026ResetPlanSupplierFilters(){document.getElementById('s026SupplierNameQuery').value='';s026SupplierFilters={nameQuery:''};s026RenderPlanSuppliers();}
@@ -1199,15 +1451,15 @@ function s026RenderPlanSuppliers(){
 }
 function s026OpenSupplierImport(){
   var plan=s026CurrentProject(),imported=s026State.suppliers.filter(function(item){return item.projectId===plan.id;}).map(function(item){return item.id;});
-  var rows=s026State.supplierLibrary.filter(function(item){return item.valid;}).map(function(item){var exists=imported.indexOf(item.id)>=0,duplicate=exists,duplicateNote=duplicate?'<span>重复供应商，不可导入</span>':'';return '<label class="s026-choice-row s026-supplier-candidate" data-name="'+s026Esc(item.name)+'"><input class="s026-supplier-choice" type="checkbox" value="'+item.id+'" '+(duplicate?'disabled':'')+'><span class="s026-choice-content"><b>'+item.id+' · '+s026Esc(item.name)+'</b>'+duplicateNote+'</span>'+s026Status(duplicate?'已导入':'可导入')+'</label>';}).join('');
+  var rows=s026State.supplierLibrary.filter(function(item){return item.valid&&(!s026IsAgentPlan(plan)||['SUP-DEMO-001','SUP-DEMO-003'].includes(item.id));}).map(function(item){var exists=imported.indexOf(item.id)>=0,duplicate=exists,duplicateNote=duplicate?'<span>重复供应商，不可导入</span>':'';return '<label class="s026-choice-row s026-supplier-candidate" data-name="'+s026Esc(item.name)+'"><input class="s026-supplier-choice" type="checkbox" value="'+item.id+'" '+(duplicate?'disabled':'')+'><span class="s026-choice-content"><b>'+item.id+' · '+s026Esc(item.name)+'</b>'+duplicateNote+'</span>'+s026Status(duplicate?'已导入':'可导入')+'</label>';}).join('');
   var search='<div class="s026-filter"><div class="s026-field grow"><label>供应商名称</label><input id="s026SupplierCandidateName" placeholder="输入供应商名称"></div><button class="s026-btn primary" onclick="s026FilterSupplierCandidates()">查询</button><button class="s026-btn" onclick="s026ResetSupplierCandidates()">重置</button></div>';
   s026OpenDrawer('导入供应商','<div class="s026-drawer-form">'+search+'<div class="s026-choice-list">'+rows+'</div><div class="s026-drawer-form-foot"><button class="s026-btn" onclick="s026CloseDrawer()">取消</button><button class="s026-btn primary" onclick="s026ImportPlanSuppliers()">确认导入</button></div></div>');
 }
 function s026FilterSupplierCandidates(){var nameQuery=(document.getElementById('s026SupplierCandidateName').value||'').trim().toLowerCase();document.querySelectorAll('.s026-supplier-candidate').forEach(function(row){row.style.display=!nameQuery||row.dataset.name.toLowerCase().indexOf(nameQuery)>=0?'flex':'none';});}
 function s026ResetSupplierCandidates(){document.getElementById('s026SupplierCandidateName').value='';s026FilterSupplierCandidates();}
-function s026ImportPlanSuppliers(){var plan=s026CurrentProject(),ids=Array.from(document.querySelectorAll('.s026-supplier-choice:checked')).map(function(box){return box.value;});if(!ids.length){toast('请至少选择一个有效供应商');return;}ids.forEach(function(id){var library=s026State.supplierLibrary.find(function(item){return item.id===id;}),exists=s026State.suppliers.some(function(item){return item.projectId===plan.id&&item.id===id;});if(library&&library.valid&&!exists){s026State.suppliers.push({projectId:plan.id,id:id,name:library.name,status:'启用',collectors:0,tasks:0,hours:0,lastClaim:'—'});s026State.supplierPlanAssignments=s026State.supplierPlanAssignments||[];if(!s026State.supplierPlanAssignments.some(function(row){return row.projectId===plan.id&&row.supplierId===id;}))s026State.supplierPlanAssignments.push({projectId:plan.id,supplierId:id,assignedAt:s026Now()});}});s026CloseDrawer();s026Save();toast('供应商已导入并默认启用');}
+async function s026ImportPlanSuppliers(){var snapshot=s026PlanConfigSnapshot(['suppliers','supplierPlanAssignments']);var plan=s026CurrentProject(),ids=Array.from(document.querySelectorAll('.s026-supplier-choice:checked')).map(function(box){return box.value;});if(!ids.length){toast('请至少选择一个有效供应商');return;}ids.forEach(function(id){var library=s026State.supplierLibrary.find(function(item){return item.id===id;}),exists=s026State.suppliers.some(function(item){return item.projectId===plan.id&&item.id===id;});if(library&&library.valid&&!exists){s026State.suppliers.push({projectId:plan.id,id:id,name:library.name,status:'启用',collectors:0,tasks:0,hours:0,lastClaim:'—'});s026State.supplierPlanAssignments=s026State.supplierPlanAssignments||[];if(!s026State.supplierPlanAssignments.some(function(row){return row.projectId===plan.id&&row.supplierId===id;}))s026State.supplierPlanAssignments.push({projectId:plan.id,supplierId:id,assignedAt:s026Now()});}});if(!await s026SyncPlanConfig(snapshot))return;s026CloseDrawer();s026Save();toast('供应商已导入并默认启用');}
 function s026RequestDeletePlanSupplier(id){var plan=s026CurrentProject(),item=s026State.suppliers.find(function(row){return row.projectId===plan.id&&row.id===id;});if(!item)return;s026Modal('删除供应商','确认从当前方案删除供应商 <b>'+s026Esc(item.name)+'</b>？仅解除方案关联，可重新导入。','<button class="s026-btn" onclick="s026CloseModal()">取消</button><button class="s026-btn danger" onclick="s026DeletePlanSupplier(\''+plan.id+'\',\''+id+'\')">删除</button>');}
-function s026DeletePlanSupplier(projectId,id){if(projectId!==s026CurrentProject().id)return;var exists=s026State.suppliers.some(function(row){return row.projectId===projectId&&row.id===id;});if(!exists)return;s026State.suppliers=s026State.suppliers.filter(function(row){return row.projectId!==projectId||row.id!==id;});s026State.supplierPlanAssignments=(s026State.supplierPlanAssignments||[]).filter(function(row){return row.projectId!==projectId||row.supplierId!==id;});s026CloseModal();s026Save();toast('已从当前方案删除供应商，可重新导入');}
+async function s026DeletePlanSupplier(projectId,id){var snapshot=s026PlanConfigSnapshot(['suppliers','supplierPlanAssignments']);if(projectId!==s026CurrentProject().id)return;var exists=s026State.suppliers.some(function(row){return row.projectId===projectId&&row.id===id;});if(!exists)return;s026State.suppliers=s026State.suppliers.filter(function(row){return row.projectId!==projectId||row.id!==id;});s026State.supplierPlanAssignments=(s026State.supplierPlanAssignments||[]).filter(function(row){return row.projectId!==projectId||row.supplierId!==id;});if(!await s026SyncPlanConfig(snapshot))return;s026CloseModal();s026Save();toast('已从当前方案删除供应商，可重新导入');}
 
 function s026RenderSuppliers(){var projectId=s026CurrentProject().id,items=s026State.suppliers.filter(function(item){return item.projectId===projectId;}),rows=items.map(function(item){return '<tr><td><span class="s026-code">'+s026PackageDisplayId(item.id)+'</span></td><td><span class="s026-name">'+item.name+'</span></td><td>'+s026Status(item.status)+'</td><td>'+item.collectors+'</td><td>'+item.hours.toFixed(1)+' h</td><td>'+item.tasks+'</td><td>'+item.lastClaim+'</td><td><button class="s026-btn link" onclick="s026ToggleSupplier(\''+item.id+'\')">'+(item.status==='启用'?'停用':'启用')+'</button></td></tr>';}).join('');document.getElementById('s026SupplierTable').innerHTML='<div class="s026-table-wrap"><table class="s026-table"><thead><tr><th>供应商 ID</th><th>名称</th><th>项目内状态</th><th>采集员</th><th>原始采集时长</th><th>任务数</th><th>最近领取</th><th>操作</th></tr></thead><tbody>'+(rows||'<tr><td colspan="8"><div class="s026-empty">当前项目尚未添加供应商</div></td></tr>')+'</tbody></table></div>';}
 function s026AddSupplier(){var project=s026CurrentProject();if(s026State.suppliers.some(function(item){return item.projectId===project.id&&item.id==='SUP-DEMO-003';})){toast('示例供应商丙已在当前项目中');return;}s026State.suppliers.push({projectId:project.id,id:'SUP-DEMO-003',name:'示例供应商丙',status:'启用',collectors:0,hours:0,tasks:0,lastClaim:'—'});project.supplierCount+=1;project.enabledSuppliers+=1;s026Save();toast('已从本地供应商库添加示例供应商丙');}
@@ -1215,39 +1467,143 @@ function s026ToggleSupplier(id){var project=s026CurrentProject(),item=s026State.
 function s026EdgeProject(){var requested=s026PageParams.get('project'),edge=s026State.edge,project=s026State.projects.find(function(item){return item.id===requested;})||s026State.projects.find(function(item){return item.name===edge.project;})||s026State.projects[0];edge.project=project.name;edge.projectId=project.id;return project;}
 function s026EdgeListUrl(projectId){return '/data/edge-collection?project='+encodeURIComponent(projectId||s026State.edge.projectId||'CP260001');}
 function s026EdgeDetailUrl(projectId,packageId){return '/data/edge-collection/package-detail?project='+encodeURIComponent(projectId||s026State.edge.projectId||'CP260001')+'&package='+encodeURIComponent(packageId);}
-function s026OpenEdgePackageDetail(id){var item=s026State.packages.find(function(row){return row.id===id;});if(!item){toast('未找到该指令包');return;}if(s026EdgePackageStatus(item,s026State.edge.projectId)==='已完成'){toast('已完成的指令包不可查看');return;}window.location.href=s026EdgeDetailUrl(s026State.edge.projectId,id);}
+function s026OpenEdgePackageDetail(id){if(!s026RequireEdgeNetwork())return;var item=s026State.packages.find(function(row){return row.id===id;});if(!item){toast('未找到该指令包');return;}if(s026EdgePackageStatus(item,s026State.edge.projectId)==='已完成'){toast('已完成的指令包不可查看');return;}window.location.href=s026EdgeDetailUrl(s026State.edge.projectId,id);}
 function s026ShowEdgePackageList(){window.location.href=s026EdgeListUrl(s026State.edge.projectId);}
 function s026ReleasePackage(){s026ShowEdgePackageList();}
-function s026SetEdgePropQuery(value){s026RenderEdgePropOptions();}
-function s026CloseEdgePropOptions(){var list=document.getElementById('s026EdgePropOptions'),input=document.getElementById('s026EdgePropSearch');if(list)list.hidden=true;if(input)input.setAttribute('aria-expanded','false');}
-function s026SelectEdgeProp(prop){var input=document.getElementById('s026EdgePropSearch');s026EdgeSelectedProp=prop;input.value=prop;s026EdgePropQuery=prop.toLowerCase();document.getElementById('s026EdgePropChipText').textContent=prop;input.hidden=true;document.getElementById('s026EdgePropSelected').hidden=false;s026RenderEdge();s026CloseEdgePropOptions();document.querySelector('#s026EdgePropSelected button').focus();}
-function s026ClearEdgeProp(){s026EdgeSelectedProp='';s026EdgePropQuery='';var input=document.getElementById('s026EdgePropSearch');input.value='';input.hidden=false;document.getElementById('s026EdgePropSelected').hidden=true;s026CloseEdgePropOptions();s026RenderEdge();input.focus();}
-
-function s026RenderEdgePropOptions(){
- var list=document.getElementById('s026EdgePropOptions'),input=document.getElementById('s026EdgePropSearch');if(!list||!input)return;
- var query=input.value.trim().toLowerCase(),project=s026EdgeProject(),props=[];
- if(!query){s026CloseEdgePropOptions();return;}
- s026State.packages.forEach(function(item){var reference=s026PlanReference(project.id,item.id),status=s026EdgePackageStatus(item,project.id);if(!reference||(s026EdgeZone&&item.zone!==s026EdgeZone)||!((project.status==='上线'&&reference.status==='上线')||status==='采集中'||status==='已完成'))return;s026EdgePackageProps(item,project.id).forEach(function(prop){if(prop.toLowerCase().indexOf(query)>=0&&props.indexOf(prop)<0)props.push(prop);});});
- list.innerHTML=props.length?props.map(function(prop){return '<button type="button" role="option" aria-selected="false" class="s026-edge-prop-option" data-prop="'+s026Esc(prop)+'">'+s026Esc(prop)+'</button>';}).join(''):'<div class="s026-edge-prop-no-match">暂无匹配道具</div>';
- list.querySelectorAll('[data-prop]').forEach(function(option){option.onmousedown=function(event){event.preventDefault();};option.onclick=function(){s026SelectEdgeProp(option.dataset.prop);};option.onblur=function(event){if(!event.relatedTarget||!event.relatedTarget.closest('.s026-edge-prop-picker'))s026CloseEdgePropOptions();};option.onkeydown=function(event){if(event.key==='Escape'){input.focus();s026CloseEdgePropOptions();}else if(event.key==='ArrowDown'||event.key==='ArrowUp'){event.preventDefault();var next=event.key==='ArrowDown'?option.nextElementSibling:option.previousElementSibling;if(next)next.focus();else input.focus();}};});list.hidden=false;input.setAttribute('aria-expanded','true');
+function s026EdgeAvailablePackages(){
+  var project=s026EdgeProject();
+  return s026State.packages.filter(function(item){
+    var ref=s026PlanReference(project.id,item.id),status=s026EdgePackageStatus(item,project.id);
+    return ref&&(!s026EdgeZone||item.zone===s026EdgeZone)&&((project.status==='上线'&&ref.status==='上线')||status==='采集中'||status==='已完成');
+  });
 }
-function s026EdgePropKeydown(event){var list=document.getElementById('s026EdgePropOptions');if(event.key==='Escape'){s026CloseEdgePropOptions();}else if(event.key==='ArrowDown'){event.preventDefault();s026RenderEdgePropOptions();var first=list.querySelector('[data-prop]');if(first)first.focus();}else if(event.key==='Enter'&&!list.hidden){var first=list.querySelector('[data-prop]');if(first){event.preventDefault();s026SelectEdgeProp(first.dataset.prop);}}}
-
-function s026SetEdgeZone(zone){s026EdgeZone=zone;s026RenderEdge();s026CloseEdgePropOptions();}
+function s026RenderEdgePropOptions(){
+  var query=document.getElementById('s026EdgePropSearch').value.trim().toLowerCase(),project=s026EdgeProject();
+  var props=new Set(window.CollectionAgent?.edgeProps(s026EdgeZone)||[]);
+  if(s026EdgeSelectedProp)props.add(s026EdgeSelectedProp);
+  s026EdgeAvailablePackages().forEach(item=>s026EdgePackageProps(item,project.id).forEach(prop=>props.add(prop)));
+  var list=document.getElementById('s026EdgePropOptions');
+  list.hidden=!query;
+  document.getElementById('s026EdgePropSearch').setAttribute('aria-expanded',String(!!query));
+  list.innerHTML=[...props].filter(prop=>prop.toLowerCase().includes(query)).sort().map(prop=>
+    '<button type="button" role="option" class="s026-edge-prop-choice" data-edge-prop="'+s026Esc(prop)+'" aria-selected="'+(s026EdgeSelectedProp===prop)+'">'+s026Esc(prop)+'</button>').join('')||'<p>暂无匹配道具</p>';
+}
+function s026SetEdgeZone(zone){s026EdgeZone=zone;s026EdgePage=1;s026RenderEdge();}
+function s026BindEdgeSearch(){
+  var input=document.getElementById('s026EdgeIdSearch');
+  if(S026_PAGE_MODE!=='edge'||s026PageParams.has('view')||s026PageParams.has('task'))return;
+  var key='s026EdgeSearch:'+s026EdgeProject().id;
+  var list=document.getElementById('s026EdgePropOptions'),search=document.getElementById('s026EdgePropSearch');
+  try{
+    var saved=JSON.parse(sessionStorage.getItem(key));
+    if(saved){
+      s026EdgeIdQuery=input.value=saved.id||'';
+      s026EdgeSelectedProp=search.value=saved.prop??saved.props?.[0]??'';
+      s026EdgeZone=saved.zone||'';
+      s026EdgePage=Math.max(1,Math.floor(Number(saved.page)||1));
+      s026EdgeSearchType=saved.type==='prop'||(!saved.type&&s026EdgeSelectedProp)?'prop':'id';
+      var restore=()=>requestAnimationFrame(()=>window.scrollTo(0,saved.scroll||0));
+      restore();
+      window.addEventListener('s026-edge-packages-loaded',restore,{once:true});
+    }
+  }catch(error){}
+  var linkedPackage=s026PageParams.get('package_id');
+  if(linkedPackage){
+    s026EdgeIdQuery=input.value=linkedPackage.trim().toLowerCase();
+    s026EdgeSelectedProp=search.value='';
+    s026EdgeZone='';
+    s026EdgePage=1;
+    s026EdgeSearchType='id';
+  }
+  window.addEventListener('pagehide',()=>{
+    try{sessionStorage.setItem(key,JSON.stringify({id:s026EdgeIdQuery,prop:s026EdgeSelectedProp,type:s026EdgeSearchType,zone:s026EdgeZone,page:s026EdgePage,scroll:window.scrollY}));}catch(error){}
+  });
+  function activeInput(){return s026EdgeSearchType==='prop'?search:input;}
+  function close(){
+    list.hidden=true;
+    activeInput().setAttribute('aria-expanded','false');
+  }
+  function showSuggestions(){
+    if(!activeInput().value.trim()){close();return;}
+    if(s026EdgeSearchType==='prop'){s026RenderEdgePropOptions();return;}
+    var cards=s026EdgeIdMatches;
+    list.innerHTML=cards.map(card=>'<button type="button" class="s026-edge-prop-choice" role="option" aria-selected="false" data-edge-id="'+
+      s026Esc(card.id)+'">'+s026Esc(card.id)+' · '+s026Esc(card.name)+'</button>').join('')||'<p>暂无匹配指令包</p>';
+    list.hidden=false;
+    input.setAttribute('aria-expanded','true');
+  }
+  input.oninput=()=>{
+    s026EdgeIdQuery=input.value.trim().toLowerCase();
+    s026EdgePage=1;
+    s026RenderEdge();
+    showSuggestions();
+  };
+  search.oninput=()=>{
+    s026EdgeSelectedProp='';
+    s026EdgePage=1;
+    s026RenderEdge();
+    showSuggestions();
+  };
+  document.getElementById('s026EdgeSearchType').onchange=event=>{
+    close();
+    s026EdgeSearchType=event.target.value;
+    s026EdgePage=1;
+    list.setAttribute('aria-label',s026EdgeSearchType==='prop'?'匹配道具':'匹配指令包');
+    s026RenderEdge();
+    activeInput().focus();
+  };
+  document.getElementById('s026EdgeClearId').onclick=()=>{
+    var field=activeInput();
+    field.value='';
+    field.oninput();
+    field.focus();
+  };
+  function choose(choice){
+    if(s026EdgeSearchType==='prop')s026EdgeSelectedProp=search.value=choice.dataset.edgeProp;
+    else{
+      input.value=choice.dataset.edgeId;
+      s026EdgeIdQuery=input.value.toLowerCase();
+    }
+    s026EdgePage=1;
+    s026RenderEdge();
+    activeInput().focus();
+    close();
+  }
+  list.setAttribute('aria-label',s026EdgeSearchType==='prop'?'匹配道具':'匹配指令包');
+  var optionSelector='[data-edge-prop],[data-edge-id]';
+  list.onmousedown=event=>{if(event.target.closest(optionSelector))event.preventDefault();};
+  list.onclick=event=>{var choice=event.target.closest(optionSelector);if(choice)choose(choice);};
+  input.closest('.s026-edge-id-search').addEventListener('focusout',event=>{
+    if(!event.currentTarget.contains(event.relatedTarget))close();
+  });
+  input.closest('.s026-edge-id-search').addEventListener('keydown',event=>{
+    var field=activeInput();
+    if(event.key==='Escape'){field.focus();close();return;}
+    if(event.key==='ArrowDown'&&event.target===field&&list.hidden)showSuggestions();
+    if(list.hidden||!['ArrowDown','ArrowUp','Enter'].includes(event.key))return;
+    if(event.key==='Enter'&&event.target!==field)return;
+    event.preventDefault();
+    var choices=[...list.querySelectorAll(optionSelector)],index=choices.indexOf(event.target);
+    if(event.key==='Enter'){if(choices[0])choose(choices[0]);return;}
+    (choices[index+(event.key==='ArrowDown'?1:-1)]||field).focus();
+  });
+  window.addEventListener('s026-edge-packages-loaded',()=>{if(!list.hidden)showSuggestions();},{once:true});
+}
 function s026ConnectDevice(){s026SetConnection('bluetooth',true);}
 function s026SetEdgeStatusFilter(status){if(!s026EdgeReady())return;s026EdgeStatusFilter=status;s026RenderEdgeWork();}
-function s026Collect(key){
-  if(!s026EdgeReady()){toast('请先连接蓝牙和 Wi-Fi');return;}var instance=s026ActiveEdgeInstance(key);if(!instance||['待采集','采集中'].indexOf(instance.status)<0)return;
+function s026Collect(key){if(!s026RequireEdgeNetwork())return;
+  if(!s026EdgeReady()){toast('请先连接采集设备（蓝牙和设备 Wi-Fi）');return;}var instance=s026ActiveEdgeInstance(key);if(!instance||['待采集','采集中'].indexOf(instance.status)<0)return;
   Object.keys(s026State.edge.instances).forEach(function(other){if(other!==key&&s026State.edge.instances[other].status==='采集中')s026State.edge.instances[other].status='待采集';});
-  instance.status='采集中';instance.reason='';s026EdgeStatusFilter='';s026Save();s026CenterInstance(key);
+  instance.status='采集中';instance.reason='';s026PersistState();
+  var edge=s026State.edge;window.location.href=s026EdgeDetailUrl(edge.activeProjectId,edge.activePackage)+'&instruction='+encodeURIComponent(key);
 }
-function s026OpenSkip(key){
-  if(!s026EdgeReady()){toast('请先连接蓝牙和 Wi-Fi');return;}var instance=s026ActiveEdgeInstance(key);if(!instance||['待采集','采集中'].indexOf(instance.status)<0)return;
+function s026OpenSkip(key){if(!s026RequireEdgeNetwork())return;
+  if(!s026EdgeReady()){toast('请先连接采集设备（蓝牙和设备 Wi-Fi）');return;}var instance=s026ActiveEdgeInstance(key);if(!instance||['待采集','采集中'].indexOf(instance.status)<0)return;
   var mask=document.getElementById('s026EdgeSkipMask'),reason=document.getElementById('s026SkipReason'),note=document.getElementById('s026SkipNote');if(!mask)return;s026EdgeSkipKey=key;if(reason)reason.selectedIndex=0;if(note)note.value='';mask.classList.add('active');mask.setAttribute('aria-hidden','false');requestAnimationFrame(function(){if(reason)reason.focus();});
 }
 function s026CloseEdgeSkip(event){if(event&&event.target!==event.currentTarget)return;var mask=document.getElementById('s026EdgeSkipMask');if(mask){mask.classList.remove('active');mask.setAttribute('aria-hidden','true');}s026EdgeSkipKey='';}
-function s026ConfirmSkip(key){
-  if(!s026EdgeReady()){s026CloseEdgeSkip();toast('请先连接蓝牙和 Wi-Fi');return;}key=key||s026EdgeSkipKey;var instance=s026ActiveEdgeInstance(key),reason=document.getElementById('s026SkipReason').value,note=document.getElementById('s026SkipNote').value.trim();if(!instance||['待采集','采集中'].indexOf(instance.status)<0)return;
+function s026ConfirmSkip(key){if(!s026RequireEdgeNetwork())return;
+  if(!s026EdgeReady()){s026CloseEdgeSkip();toast('请先连接采集设备（蓝牙和设备 Wi-Fi）');return;}key=key||s026EdgeSkipKey;var instance=s026ActiveEdgeInstance(key),reason=document.getElementById('s026SkipReason').value,note=document.getElementById('s026SkipNote').value.trim();if(!instance||['待采集','采集中'].indexOf(instance.status)<0)return;
   instance.status=instance.collected>0?'未采满':'已跳过';instance.reason=reason+(note?'：'+note:'');s026CloseEdgeSkip();s026Save();toast('已记录跳过结果，请手动选择下一条指令');
 }
 function s026WithdrawInstance(key){
@@ -1264,19 +1620,76 @@ function s026EdgeTaskRecords(item,projectId){
   return records.map(function(record){return Object.assign({},record,{instanceKey:s026EdgeInstanceKey(item,record.key,projectId)});}).filter(function(record){var instance=edge.instances[record.instanceKey];return instance&&instance.packageId===item.id;});
 }
 function s026EdgePackageStatus(item,projectId){var edge=s026State.edge,planId=projectId||edge.projectId;if(edge.completedPackages.indexOf(s026EdgeCompletedKey(planId,item.id))>=0)return '已完成';if(edge.activePackage===item.id&&edge.activeProjectId===planId)return '采集中';var reference=s026PlanReference(planId,item.id);if(reference&&reference.claimedBy)return '被占用';return reference&&reference.status==='上线'?'待领取':'不可领取';}
+function s026EdgeActiveSummaries(){
+  var edge=s026State.edge,projectId=edge.activeProjectId;
+  var item=s026State.packages.find(pkg=>pkg.id===edge.activePackage);
+  var summaries=window.CollectionAgent?.activeEdgePackages()||[];
+  if(item&&s026EdgePackageStatus(item,projectId)==='采集中'){
+    var activeRecord=s026EdgeTaskRecords(item,projectId).find(record=>edge.instances[record.instanceKey]?.status==='采集中');
+    var url=s026EdgeDetailUrl(projectId,item.id);
+    if(activeRecord)url+='&instruction='+encodeURIComponent(activeRecord.instanceKey);
+    summaries.unshift({id:s026PackageDisplayId(item.id),name:item.name,url:url});
+  }
+  var panel=document.getElementById('s026EdgeActivePackages');
+  panel.hidden=!summaries.length;
+  panel.innerHTML=summaries.map(item=>'<a class="s026-edge-active-summary" data-edge-network-required href="'+s026Esc(item.url)+'"><span class="s026-edge-active-copy">'+
+    '<span class="s026-edge-active-id"><span>采集中</span><span class="s026-code">'+s026Esc(item.id)+'</span></span>'+
+    '<strong title="'+s026Esc(item.name)+'">'+s026Esc(item.name)+'</strong></span><span class="s026-edge-resume">继续采集 ›</span></a>').join('');
+  return summaries;
+}
 function s026RenderEdge(){
   var edge=s026State.edge,edgeProject=s026EdgeProject(),edgeProjectId=edgeProject.id,canOffer=edgeProject.status==='上线',zones=['','厨房','卧室','客厅','卫生间','书房'],tabs=document.getElementById('s026EdgeZoneTabs');
   if(tabs)tabs.innerHTML=zones.map(function(zone){return '<button class="s026-edge-zone-tab '+(s026EdgeZone===zone?'active':'')+'" type="button" onclick="s026SetEdgeZone(\''+zone+'\')">'+(zone||'全部')+'</button>';}).join('');
-  var packages=s026State.packages.filter(function(item){var reference=s026PlanReference(edgeProjectId,item.id),status=s026EdgePackageStatus(item,edgeProjectId);return reference&&(!s026EdgeZone||item.zone===s026EdgeZone)&&(!s026EdgePropQuery||s026EdgePackageProps(item,edgeProjectId).some(function(prop){return s026EdgeSelectedProp?prop===s026EdgeSelectedProp:prop.toLowerCase().indexOf(s026EdgePropQuery)>=0;}))&&((canOffer&&reference.status==='上线')||status==='采集中'||status==='已完成');});
+  var active=s026EdgeActiveSummaries();
+  var isProp=s026EdgeSearchType==='prop';
+  var available=s026EdgeAvailablePackages(),query=isProp?'':s026EdgeIdQuery,prop=isProp?s026EdgeSelectedProp:'';
+  var packages=available.filter(item=>s026PackageDisplayId(item.id).toLowerCase().includes(query)&&(!prop||s026EdgePackageProps(item,edgeProjectId).includes(prop)));
   packages.sort(function(a,b){var rank={'采集中':0,'待领取':1,'被占用':2,'已完成':3,'不可领取':4};return rank[s026EdgePackageStatus(a,edgeProjectId)]-rank[s026EdgePackageStatus(b,edgeProjectId)];});
-  document.getElementById('s026EdgePackages').innerHTML=packages.length?packages.map(function(item){
+  var agent=window.CollectionAgent?.filterEdgePackages(s026EdgeZone,prop,query);
+  var list=document.getElementById('s026EdgePackages');
+  var clear=document.getElementById('s026EdgeClearId'),propInput=document.getElementById('s026EdgePropSearch');
+  document.getElementById('s026EdgeSearchType').value=s026EdgeSearchType;
+  document.getElementById('s026EdgeIdSearch').hidden=isProp;
+  clear.hidden=!(isProp?propInput.value:query);
+  clear.setAttribute('aria-label',isProp?'清空道具筛选':'清空指令包 ID');
+  propInput.hidden=!isProp;
+  var cards=document.createElement('template');
+  cards.innerHTML=packages.map(function(item){
     var status=s026EdgePackageStatus(item,edgeProjectId),records=s026EdgeClaimableRecords(item,edgeProjectId),available=status==='已完成'?0:records.length,actions='';
-    if(status==='采集中')actions='<button class="s026-btn primary" onclick="s026OpenEdgePackageDetail(\''+item.id+'\')">采集</button>';else if(status==='待领取')actions='<button class="s026-btn" onclick="s026OpenEdgePackageDetail(\''+item.id+'\')">查看</button><button class="s026-btn primary" '+(edge.activePackage?'disabled':'')+' onclick="s026ClaimPackage(\''+item.id+'\')">领取</button>';
+    if(status==='采集中')actions='<button class="s026-btn primary" onclick="s026OpenEdgePackageDetail(\''+item.id+'\')">采集</button>';else if(status==='待领取')actions='<button class="s026-btn" onclick="s026OpenEdgePackageDetail(\''+item.id+'\')">查看</button><button class="s026-btn primary" '+(edge.activePackage&&s026EdgeNetworkConnected?'disabled':'')+' onclick="s026ClaimPackage(\''+item.id+'\')">领取</button>';
     var packageProps=s026EdgePackageProps(item,edgeProjectId),props=packageProps.map(function(prop){return '<span class="s026-prop">'+s026Esc(prop)+'</span>';}).join('');
-    return '<article class="s026-edge-package '+(status==='采集中'?'active ':'')+(status==='已完成'?'completed':'')+'"><div class="s026-edge-package-head"><div><div class="s026-edge-identity-line"><span class="s026-code">'+s026PackageDisplayId(item.id)+'</span><span class="s026-edge-zone">'+s026Esc(item.zone)+'</span></div><h3>'+s026Esc(item.name)+'</h3></div>'+s026Status(status)+'</div>'+(status==='已完成'?'':'<div class="s026-edge-field"><b>道具（'+packageProps.length+'）</b><div class="s026-props">'+props+'</div></div>')+'<div class="s026-package-meta">'+(status==='待领取'?'<span>可采集指令数 <b>'+available+'</b></span>':'<span></span>')+'<div class="s026-actions">'+actions+'</div></div></article>';
-  }).join(''):'<div class="s026-empty">'+(s026EdgePropQuery?'未找到匹配道具的指令包':(canOffer?'当前工作区暂无指令包':'采集方案已暂停或下线'))+'</div>';
+    return '<article data-package-id="'+s026PackageDisplayId(item.id)+'" class="s026-edge-package '+(status==='采集中'?'active ':'')+(status==='已完成'?'completed':'')+'"><div class="s026-edge-package-head"><div><div class="s026-edge-identity-line"><span class="s026-code">'+s026PackageDisplayId(item.id)+'</span><span class="s026-edge-zone">'+s026Esc(item.zone)+'</span></div><h3>'+s026Esc(item.name)+'</h3></div>'+s026Status(status)+'</div>'+(status==='已完成'?'':'<div class="s026-edge-field"><b>道具（'+packageProps.length+'）</b><div class="s026-props">'+props+'</div></div>')+'<div class="s026-package-meta">'+(status==='待领取'?'<span>可采集指令数 <b>'+available+'</b></span>':'<span></span>')+'<div class="s026-actions">'+actions+'</div></div></article>';
+  }).join('');
+  var all=[...cards.content.children,...(agent||[])];
+  if(query)all.sort((a,b)=>Number(b.dataset.packageId.toLowerCase()===query)-Number(a.dataset.packageId.toLowerCase()===query));
+  s026EdgeIdMatches=all.map(card=>({id:card.dataset.packageId,name:card.querySelector('h3').textContent}));
+  active.forEach(item=>{
+    if(item.id.toLowerCase().includes(query)&&!s026EdgeIdMatches.some(match=>match.id===item.id))s026EdgeIdMatches.push(item);
+  });
+  if(query)s026EdgeIdMatches.sort((a,b)=>Number(b.id.toLowerCase()===query)-Number(a.id.toLowerCase()===query));
+  var activeIds=new Set(active.map(item=>item.id));
+  var normal=all.filter(card=>!activeIds.has(card.dataset.packageId));
+  var pageSize=10,totalPages=Math.max(1,Math.ceil(normal.length/pageSize));
+  s026EdgePage=Math.min(s026EdgePage,totalPages);
+  list.replaceChildren(...normal.slice((s026EdgePage-1)*pageSize,s026EdgePage*pageSize));
+  if(!all.length&&!active.some(item=>query&&item.id.toLowerCase().includes(query))){
+    list.innerHTML='<div class="s026-empty">'+(query||prop?'未找到匹配的指令包':(canOffer?'当前工作区暂无指令包':'采集方案已暂停或下线'))+'</div>';
+  }
+  var nav=document.getElementById('s026EdgePagination');
+  nav.hidden=totalPages===1;
+  nav.innerHTML='<button type="button" class="s026-btn" data-page-step="-1" '+(s026EdgePage===1?'disabled':'')+'>上一页</button>'+
+    '<span aria-live="polite">'+s026EdgePage+' / '+totalPages+'</span>'+
+    '<button type="button" class="s026-btn" data-page-step="1" '+(s026EdgePage===totalPages?'disabled':'')+'>下一页</button>';
+  nav.onclick=event=>{
+    var button=event.target.closest('[data-page-step]');
+    if(!button||button.disabled)return;
+    var step=Number(button.dataset.pageStep);
+    s026EdgePage+=step;
+    s026RenderEdge();
+    (nav.querySelector('[data-page-step="'+step+'"]:not(:disabled)')||nav.querySelector('button:not(:disabled)'))?.focus({preventScroll:true});
+  };
 }
-function s026ClaimPackage(id){
+function s026ClaimPackage(id){if(!s026RequireEdgeNetwork())return;
   var edge=s026State.edge;if(edge.activePackage){toast('当前已有执行中的指令包');return;}
   var item=s026State.packages.find(function(row){return row.id===id;}),plan=s026State.projects.find(function(row){return row.id===edge.projectId;}),reference=plan&&s026PlanReference(plan.id,id);if(!item||!plan||!reference||reference.status!=='上线'||reference.claimedBy){toast('当前指令包不可领取');return;}
   var records=s026EdgeClaimableRecords(item,plan.id);if(plan.status!=='上线'||!records.length){toast('当前指令包没有可领取的指令版本');return;}
@@ -1284,26 +1697,58 @@ function s026ClaimPackage(id){
   edge.activePackage=id;edge.activeProjectId=plan.id;edge.taskSnapshots[plan.id+'::'+id]=s026Clone(records.concat(executed));records.forEach(function(record){edge.instances[s026EdgeInstanceKey(item,record.key,plan.id)]={packageId:id,status:'待采集',collected:0,required:5,elapsedSeconds:0,reason:''};});s026Save();window.location.href=s026EdgeDetailUrl(plan.id,id);
 }
 function s026EdgeDisplayInstance(item,record,projectId,isActive){var instance=s026State.edge.instances[s026EdgeInstanceKey(item,record.key,projectId)];var history=(s026State.edge.submittedHistory[projectId+'::'+item.id]||[]).find(function(row){return row.record.key===record.key;});if(!isActive&&history)return history.instance;if(instance&&(isActive||s026EdgeExecuted(instance)))return instance;return {status:record.status==='上线'?'待领取':(record.status==='暂停'&&Number(record.collected)>=Number(record.target)?'已执行':record.status),collected:0,required:5,reason:''};}
+function s026FinishInstruction(key,projectId,packageId){
+  var instance=s026ActiveEdgeInstance(key);
+  if(instance&&instance.status==='采集中'){instance.status='待采集';s026PersistState();}
+  window.location.href=s026EdgeDetailUrl(projectId,packageId);
+}
+function s026RenderCapture(project,pkg,entry,footer){
+  var record=entry.record,instance=entry.instance,key=record.instanceKey,ready=s026EdgeReady();
+  var recording=instance.status==='采集中';
+  footer.innerHTML='<button class="s026-btn s026-edge-submit" onclick="s026FinishInstruction(\''+key+'\',\''+project.id+'\',\''+pkg.id+'\')">完成</button>';
+  return '<h3 class="s026-capture-package">'+s026Esc(project.name)+' / '+s026Esc(pkg.name)+'</h3>'+
+    '<section class="s026-capture-card"><h4>录制状态</h4>'+s026Status(recording?'采集中':instance.status)+
+    (ready&&recording?'<button class="s026-btn primary" onclick="s026DemoCollectOne(\''+key+'\')">采集一条（演示）</button>':'')+'</section>'+
+    '<section class="s026-capture-card"><h4>指令版本信息</h4><dl><div><dt>指令版本</dt><dd>#'+s026Esc(record.id)+' · '+s026Esc(record.version)+'</dd></div><div><dt>名称</dt><dd>'+s026Esc(record.instructionName)+'</dd></div><div><dt>道具</dt><dd>'+s026Esc(record.props)+'</dd></div><div><dt>描述</dt><dd>'+s026Esc(record.description)+'</dd></div></dl></section>'+
+    '<section class="s026-capture-card"><h4>采集进度</h4><strong class="s026-capture-count">'+instance.collected+' / '+instance.required+'</strong></section>'+
+    '<section class="s026-capture-card"><h4>统计数据</h4><dl><div><dt>有效采集时长</dt><dd>'+s026Elapsed(instance.elapsedSeconds)+'</dd></div><div><dt>上一条时长</dt><dd>'+s026Elapsed(instance.lastSeconds)+'</dd></div></dl></section>'+
+    '<section class="s026-capture-card"><h4>数据路径</h4><p>演示采集 / '+s026Esc(project.id)+' / '+s026Esc(pkg.id)+'</p></section>';
+}
 function s026RenderEdgeWork(){
   s026RenderConnections();var edge=s026State.edge,project=s026EdgeProject(),requestedPackage=s026PageParams.get('package')||edge.activePackage,pkg=s026State.packages.find(function(item){return item.id===requestedPackage;}),workPane=document.getElementById('s026EdgeWork'),backUrl=s026EdgeListUrl(project.id),back=document.getElementById('s026EdgeDetailBack'),headerBack=document.getElementById('s026BackToEdgePackages');
-  if(back)back.href=backUrl;if(headerBack)headerBack.href=backUrl;
+  var screenTitle=document.getElementById('s026EdgeScreenTitle'),workFooter=document.getElementById('s026EdgeWorkFooter');
+  workFooter.replaceChildren();
+  var captureKey=S026_PAGE_MODE==='edge-package-detail'?s026PageParams.get('instruction'):null;
+  screenTitle.textContent=captureKey?'采集详情':'指令包详情';
+  if(S026_PAGE_MODE==='edge-package-detail')document.querySelector('.s026-head h1').textContent=captureKey?'端侧采集 / 采集详情':'端侧采集 / 指令包详情';
+  if(captureKey&&pkg)backUrl=s026EdgeDetailUrl(project.id,pkg.id);
+  if(back)back.href=backUrl;
+  if(headerBack){headerBack.href=backUrl;headerBack.textContent=captureKey?'返回指令包详情':'返回指令包列表';}
   if(!pkg||!s026PlanReference(project.id,pkg.id)){workPane.innerHTML='<div class="s026-empty">未找到该任务指令包</div>';return;}
   var packageStatus=s026EdgePackageStatus(pkg,project.id),isActive=packageStatus==='采集中';
   var entries=s026EdgeEntries(pkg,project.id,isActive),ready=s026EdgeReady(),unfinished=entries.some(function(entry){return ['待采集','采集中'].indexOf(entry.instance.status)>=0;}),statuses=['','待采集','已跳过','已采满','未采满'];
+  if(captureKey){
+    var entry=entries.find(function(item){return item.record.instanceKey===captureKey;});
+    if(entry&&isActive&&back)back.onclick=function(event){event.preventDefault();s026FinishInstruction(captureKey,project.id,pkg.id);};
+    if(entry&&isActive&&headerBack)headerBack.onclick=back.onclick;
+    workPane.innerHTML=entry&&isActive?s026RenderCapture(project,pkg,entry,workFooter):'<div class="s026-empty">该指令当前不可采集</div>';
+    return;
+  }
   var progress=isActive?'<div class="s026-edge-progress">'+statuses.map(function(status){var count=status?entries.filter(function(entry){return entry.instance.status===status;}).length:entries.length;return '<button type="button" '+(ready?'':'disabled')+' class="'+(s026EdgeStatusFilter===status?'active':'')+'" onclick="s026SetEdgeStatusFilter(\''+status+'\')"><span>'+(status||'全部')+'</span><b>'+count+'</b></button>';}).join('')+'</div>':'';
   var visible=isActive&&s026EdgeStatusFilter?entries.filter(function(entry){return entry.instance.status===s026EdgeStatusFilter;}):entries,rows=visible.map(function(entry){return s026RenderEdgeInstance(entry,isActive);}).join('');
-  var footer=isActive?'<button class="s026-btn primary s026-edge-submit" '+(unfinished||!ready?'disabled':'')+' onclick="s026FinishPackage()">提交指令包</button>':(packageStatus==='待领取'?'<button class="s026-btn primary s026-edge-submit" '+(edge.activePackage?'disabled':'')+' onclick="s026ClaimPackage(\''+pkg.id+'\')">领取指令包</button>':'');
-  workPane.innerHTML='<div class="s026-edge-summary"><div><div class="s026-edge-identity-line"><span class="s026-code">'+s026PackageDisplayId(pkg.id)+'</span><span class="s026-edge-zone">'+s026Esc(pkg.zone)+'</span></div><h3>'+s026Esc(pkg.name)+'</h3></div>'+s026Status(packageStatus)+'</div>'+progress+'<div class="s026-instance-list">'+(rows||'<div class="s026-empty">当前状态暂无指令</div>')+'</div>'+footer;
+  var footer=isActive?'<button class="s026-btn primary s026-edge-submit" '+(s026EdgeNetworkConnected&&(unfinished||!ready)?'disabled':'')+' onclick="s026FinishPackage()">提交指令包</button>':(packageStatus==='待领取'?'<button class="s026-btn primary s026-edge-submit" '+(edge.activePackage&&s026EdgeNetworkConnected?'disabled':'')+' onclick="s026ClaimPackage(\''+pkg.id+'\')">领取指令包</button>':'');
+  workPane.innerHTML='<div class="s026-edge-summary"><div><div class="s026-edge-identity-line"><span class="s026-code">'+s026PackageDisplayId(pkg.id)+'</span><span class="s026-edge-zone">'+s026Esc(pkg.zone)+'</span></div><h3>'+s026Esc(pkg.name)+'</h3></div>'+s026Status(packageStatus)+'</div>'+progress+'<div class="s026-instance-list">'+(rows||'<div class="s026-empty">当前状态暂无指令</div>')+'</div>';
+  workFooter.innerHTML=footer;
 }
-function s026FinishPackage(){
-  var edge=s026State.edge;if(!s026EdgeReady()){toast('请先连接蓝牙和 Wi-Fi');return;}var id=edge.activePackage,projectId=edge.activeProjectId||edge.projectId,pkg=s026State.packages.find(function(item){return item.id===id;});if(!pkg)return;
+function s026FinishPackage(){if(!s026RequireEdgeNetwork())return;
+  var edge=s026State.edge;if(!s026EdgeReady()){toast('请先连接采集设备（蓝牙和设备 Wi-Fi）');return;}var id=edge.activePackage,projectId=edge.activeProjectId||edge.projectId,pkg=s026State.packages.find(function(item){return item.id===id;});if(!pkg)return;
   if(s026EdgeTaskRecords(pkg,projectId).some(function(record){return ['待采集','采集中'].indexOf(edge.instances[record.instanceKey].status)>=0;})){toast('仍有待采集或采集中的指令，暂不可提交');return;}
   var key=s026EdgeCompletedKey(projectId,id);s026ArchiveEdgeTask(edge,key);if(edge.completedPackages.indexOf(key)<0)edge.completedPackages.push(key);edge.activePackage='';s026Save();toast('指令包已提交');window.location.href=s026EdgeListUrl(projectId);
 }
 function s026RenderMonitor(){var project=s026CurrentProject(),referenced=s026ProjectPackageIds(project.id),activePackage=s026State.edge.activeProjectId===project.id?s026State.packages.find(function(item){return item.id===s026State.edge.activePackage&&referenced.indexOf(item.id)>=0;}):null,completed=s026State.edge.completedPackages.filter(function(key){var parts=key.split('::');return parts[0]===project.id&&referenced.indexOf(parts[1])>=0;}).length,active=activePackage?1:0,hours=project.id==='CP260001'?'429.2':'0.0';document.getElementById('s026Monitor').innerHTML='<div class="s026-kpis"><div class="s026-kpi"><span>原始采集时长</span><b>'+hours+' h</b><small>仅本地演示口径</small></div><div class="s026-kpi"><span>指令包执行中</span><b>'+active+'</b><small>当前浏览器状态</small></div><div class="s026-kpi"><span>已完成指令包</span><b>'+completed+'</b><small>当前浏览器状态</small></div><div class="s026-kpi"><span>设备连接率</span><b>'+(s026State.edge.connected&&project.id==='CP260001'?'100%':'0%')+'</b><small>演示设备 1 台</small></div></div><div class="s026-notice">监控维度、刷新频率、异常口径与导出要求尚未在方案中定义，因此本阶段不推断生产统计规则。</div>';}
 
 function s026RenderAll(){s026RenderBatches();s026RenderApprovals();s026RenderApprovalDetail();s026RenderLibrary();s026RenderPlanList();s026RenderSupplierPlans();s026RenderSupplierPlanDetail();s026RenderPackageManagement();s026RenderPackageDetail();s026RenderPlanSurfaces();s026RenderEdge();s026RenderEdgeWork();s026ApplyPageMode();}
-s026RenderAll();
+s026BindEdgeSearch();s026RenderAll();s026RenderEdgeNetwork();
 </script>
 <script src="/static/instruction_management/batch-packages.js"></script>
 """

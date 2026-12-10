@@ -2806,7 +2806,7 @@ BASE_TEMPLATE = """<!DOCTYPE html>
   <a class="tn-overview {% if portal %}active{% endif %}" href="/">
     <span class="ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3.5" y="3.5" width="7" height="7" rx="1"/><rect x="13.5" y="3.5" width="7" height="7" rx="1"/><rect x="3.5" y="13.5" width="7" height="7" rx="1"/><rect x="13.5" y="13.5" width="7" height="7" rx="1"/></svg></span>总览
   </a>
-  <a class="tn-link tn-edge-entry" href="/data/edge-collection" onclick="if(typeof s026OpenEdgeApp==='function'){s026OpenEdgeApp();return false;}" title="端侧采集">
+  <a class="tn-link tn-edge-entry" href="/data/edge-collection" title="端侧采集">
     <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" width="16" height="16" aria-hidden="true"><rect x="6" y="2.5" width="12" height="19" rx="2.5"/><path d="M10 5h4M11 18.5h2"/></svg>
     <span>端侧采集</span>
   </a>
@@ -2874,6 +2874,7 @@ BASE_TEMPLATE = """<!DOCTYPE html>
       {% endfor %}
       {% endfor %}
     </nav>
+    {% if s028_rolebar %}{{ s028_rolebar|safe }}{% endif %}
   </aside>
   {% endif %}
   <main class="q-main">
@@ -4774,11 +4775,17 @@ def render_page(title, content, active="", breadcrumb=None, extra_script=None,
     content = content.replace('class="btn btn-tertiary" onclick="resetDeployFilters()">重置</button>',
                               'class="btn btn-tertiary" onclick="resetDeployFilters()">清空</button>')
     pf = PLATFORMS[module]
+    nav = pf["nav"]
+    s028_rolebar = ""
+    if module == "data":
+        from s028 import navigation, role as s028_current_role
+        nav = navigation(s028_current_role())
+        s028_rolebar = render_template("s028/rolebar.html", current_role=s028_current_role())
     dev_models = DEVICE_MODELS if module == "device" else None
     return render_template_string(
         BASE_TEMPLATE, title=title, content=content, portal=False, module=module,
         module_name=pf["name"], module_icon=PLATFORM_ICONS[module],
-        module_nav=pf["nav"], mod_switch_html=_build_mod_switch_html(module),
+        module_nav=nav, s028_rolebar=s028_rolebar, mod_switch_html=_build_mod_switch_html(module),
         active=active, breadcrumb=breadcrumb,
         extra_script=extra_script, mvp_note=mvp_note,
         device_models=dev_models,
@@ -7381,7 +7388,14 @@ def _workbench_style_example_pane(
 
 @app.route("/data/workbench-v2/optimized")
 def data_workbench_v2_optimized():
-    return render_template("annotation_workbench/optimized.html", tag_tree=ep.tag_management_dimensions())
+    return render_template("annotation_workbench/optimized.html", tag_tree=ep.tag_management_dimensions(),
+                           demo_references=[
+                               "/static/agent_collection/photo-demo.jpg",
+                               "/static/post_training_collection/media/head.png",
+                               "/static/post_training_collection/media/left.png",
+                               "/static/post_training_collection/media/right.png",
+                               "/static/annotation_workbench/assets/frame.png",
+                           ])
 
 
 @app.route("/data/workbench-v2/style-examples")
@@ -16507,6 +16521,11 @@ from collection_demo_data import register_demo_seed
 register_demo_seed(app, data_refactor.PROCESSING_FLOWS)
 
 
+
+from s028 import register_s028
+register_s028(app, render_page)
+from s028_billing import register_billing
+register_billing(app, render_page)
 
 # ════════════════════════════════════════════════════════════════
 # Section 10: Main

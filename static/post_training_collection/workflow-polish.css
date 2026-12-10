@@ -85,3 +85,20 @@ body:has(.dc-app[data-view="form"]){overflow:hidden}
 .dc-app :is(.dc-record-filters,.dc-list-filters) .dc-search>.dc-icon,.dc-detail-shell .dc-record-reset{color:var(--dc-filter-text,#63758a)}
 @media(max-width:760px){.dc-app .dc-record-filters{--dc-filter-font-size:12px}}
 .dc-spec-picker{display:flex;flex-direction:column;gap:6px}.dc-spec-picker .dc-spec-link-row{align-items:center}.dc-selected-spec{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:7px 10px;border-radius:6px;background:#f1f8f8;color:#42666b;font-size:12px}.dc-new-mark{color:#168e99;font-size:11px;font-weight:500}.dc-spec-library-head{display:flex;align-items:center;gap:10px;margin-bottom:10px}.dc-spec-library-head .dc-input{flex:1}.dc-spec-option{display:flex;width:100%;flex-direction:column;align-items:flex-start;gap:3px;padding:11px 12px;border:1px solid #e2e8ea;border-radius:6px;background:#fff;text-align:left;cursor:pointer}.dc-spec-option+.dc-spec-option{margin-top:7px}.dc-spec-option:hover,.dc-spec-option:focus{border-color:#80c3c5;background:#f4fbfb}.dc-spec-option strong{color:#30474f;font-size:13px}.dc-spec-option span{overflow:hidden;max-width:100%;color:#829197;font-size:11px;text-overflow:ellipsis;white-space:nowrap}.dc-spec-name{display:block;margin-bottom:4px;color:#3b5d63;font-size:12px}
+@media(min-width:761px){
+  .dc-app[data-view="form"] #dc-basic-section.dc-udas-create>.dc-fields>.dc-field[data-field="self_check"]{grid-column:span 1;order:5}
+  .dc-app[data-view="form"] #dc-basic-section.dc-udas-create>.dc-fields>.dc-field[data-field="plan_id"]{order:6}
+}
+.dc-app[data-view="form"] #dc-location-section .dc-field[data-field="home_ids"]{display:flex;flex-wrap:wrap;align-items:center;gap:8px 12px}
+.dc-app[data-view="form"] #dc-location-section .dc-field[data-field="home_ids"]>.dc-label{margin:0}
+.dc-app[data-view="form"] #dc-location-section .dc-selected-houses,
+.dc-app[data-view="form"] #dc-location-section .dc-field[data-field="home_ids"]>.dc-error{flex:0 0 100%}
+.dc-app[data-view="form"] #dc-location-section .dc-selected-houses:empty{display:none}
+.dc-overall-processing{display:flex;align-items:center;flex-wrap:wrap;gap:16px 32px;padding:6px 0 18px}.dc-overall-processing .dc-processing-progress{width:250px;min-height:30px;font-size:14px}.dc-overall-processing .dc-progress-stage-label{font-size:14px}.dc-overall-processing .dc-progress-track{height:24px;border-radius:12px}.dc-progress-tooltip-results strong{white-space:nowrap}
+
+@media (min-width: 1201px){
+  .dc-list-filters:not(:has([data-filter="creator"])) {grid-template-columns:minmax(160px,1.4fr) minmax(130px,1fr) minmax(120px,.8fr) auto;}
+  .dc-list-filters:not(:has([data-filter="creator"])):has([data-filter="mode"]) {grid-template-columns:minmax(160px,1.4fr) minmax(130px,1fr) minmax(120px,.8fr) minmax(120px,.8fr) auto;}
+  .dc-supplier-task-table col:nth-child(n){width:auto}
+  .dc-supplier-task-table col:nth-child(1){width:72px}.dc-supplier-task-table col:nth-child(2){width:24%}
+}

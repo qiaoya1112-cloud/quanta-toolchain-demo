@@ -1,0 +1,11 @@
+<link rel="stylesheet" href="/static/s028/style.css">
+<link rel="stylesheet" href="/static/s028/billing.css">
+<section class="s28 sb" data-billing-page="{{ page }}">
+  <header class="sb-heading"><div class="sb-title">{% if page == 'settlement-detail' %}<a href="/data/s028/settlements" aria-label="返回结算管理">←</a>{% endif %}<h1>{{ title }}</h1></div><div id="sbActions"></div></header>
+  {% if payload.role == 'admin' %}<div class="sb-account"><span>当前账号：<b>{{ payload.actor }}</b></span><span>固定审核用户：结算审核员</span><form method="post" action="/data/s028/billing/actor"><label>演示账号 <select name="actor" aria-label="切换演示账号" onchange="this.form.requestSubmit()"><option value="settlement-admin" {% if not payload.is_reviewer %}selected{% endif %}>管理员</option><option value="{{ payload.reviewer_id }}" {% if payload.is_reviewer %}selected{% endif %}>结算审核员</option></select></label></form></div>{% endif %}
+  <div id="sbMain"></div>
+</section>
+<dialog id="sbDialog" class="s28-dialog sb-dialog"><header><h2 id="sbDialogTitle"></h2><button type="button" data-billing-action="close" aria-label="关闭弹窗">×</button></header><div id="sbDialogBody"></div></dialog>
+<div id="sbToast" class="s28-toast" role="status" hidden></div>
+<script id="sbPayload" type="application/json">{{ payload|tojson }}</script>
+<script src="/static/s028/billing.js"></script>

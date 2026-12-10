@@ -1,0 +1,14 @@
+const fs=require('fs'),vm=require('vm'),assert=require('assert');
+const box={window:{}};vm.createContext(box);vm.runInContext(fs.readFileSync('static/s028/tasks.js','utf8'),box);
+const match=box.window.S028Tasks.match;
+const task={plan_type:'指令包',hour_limit:10},home={scene:'家庭',workspaces:['厨房'],props:['a','b']},props=[{id:'a',name:'杯子'},{id:'b',name:'橱柜'}];
+const library=[{id:'1',name:'放杯子',scene:'家庭',zone:'厨房',status:'启用',versions:[{version:'V1',status:'启用',props:'杯子、橱柜',target:24}]}];
+const packages=[{name:'厨房包',scene:'家庭',status:'上线',keys:['1-V1']},{name:'整理包',scene:'家庭',status:'上线',keys:['1-V1']}];
+let rows=match(task,home,props,library,packages);assert.equal(rows.length,1);assert.equal(rows[0].packages.length,2);assert.equal(rows[0].target_hours,10);
+assert.equal(match(task,{...home,props:['a']},props,library,packages).length,0);
+assert.equal(match(task,{...home,workspaces:['卧室']},props,library,packages).length,0);
+assert.equal(match({...task,plan_type:'无指令'},home,props,library,packages).length,0);
+assert.equal(match(task,home,props,library,packages.map(p=>({...p,status:'下线'}))).length,0);
+library[0].versions[0].status='停用';assert.equal(match(task,home,props,library,packages).length,0);
+assert.equal(box.window.S028Tasks.hours([{duration:1200},{duration:2400}]),1);
+console.log('Task instruction matching, version status, deduplication and record progress passed');

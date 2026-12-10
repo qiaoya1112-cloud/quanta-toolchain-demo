@@ -11,10 +11,12 @@ import os
 from pathlib import Path
 import sqlite3
 from datetime import datetime, timedelta
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from urllib.parse import urlparse, urlunparse
 import re
 import uuid
+
+import agent_collection as agent
 
 from flask import Blueprint, abort, current_app, jsonify, redirect, render_template, request
 
@@ -108,6 +110,7 @@ def database():
     conn = sqlite3.connect(str(path), timeout=10)
     conn.row_factory = sqlite3.Row
     try:
+        conn.execute("CREATE TABLE IF NOT EXISTS collection_agent_plans (id TEXT PRIMARY KEY, payload TEXT NOT NULL)")
         conn.execute("CREATE TABLE IF NOT EXISTS collection_tasks (id TEXT PRIMARY KEY, payload TEXT NOT NULL)")
         conn.execute("CREATE TABLE IF NOT EXISTS collection_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)")
         conn.execute("CREATE TABLE IF NOT EXISTS collection_task_aliases (legacy_id TEXT PRIMARY KEY, task_id TEXT NOT NULL)")
@@ -130,6 +133,15 @@ def database():
                         bind_spec(conn, task)
                         conn.execute("UPDATE collection_tasks SET payload=? WHERE id=?", (json.dumps(task, ensure_ascii=False), row['id']))
                 conn.execute("INSERT INTO collection_meta VALUES ('spec_catalog', '1')")
+        with conn:
+            if not conn.execute("SELECT 1 FROM collection_meta WHERE key='demo_hour_targets_v1'").fetchone():
+                for row in conn.execute('SELECT id,payload FROM collection_tasks').fetchall():
+                    task=json.loads(row['payload'])
+                    if re.fullmatch(r'026(?:0[1-9]|10)', task['id']) and task.get('expected_hours') is None:
+                        total=sum(r.get('seconds',0) for r in task.get('records',[]) if r.get('upload')=='uploaded')/3600
+                        task['expected_hours']=round(max(0.5,total/[.35,.70,.58,1][int(task['id'][-2:])%4]),2)
+                        conn.execute('UPDATE collection_tasks SET payload=? WHERE id=?',(json.dumps(task,ensure_ascii=False),task['id']))
+                conn.execute("INSERT INTO collection_meta VALUES ('demo_hour_targets_v1','1')")
         yield conn
     finally:
         conn.close()
@@ -179,10 +191,13 @@ def get_task(conn, task_id):
     if row is None:
         abort(404, description="任务不存在或已不可访问")
     task = json.loads(row["payload"])
+    task.setdefault("publication_status", "published")
     task.setdefault("priority", 6)
     task.setdefault("expected_hours", None)
     task.setdefault("spec_id", "")
     task.setdefault("spec_name", "")
+    from udas_resources import enforce_owner
+    enforce_owner(task)
     return task
 
 
@@ -253,7 +268,10 @@ def task_metrics(task):
 
 
 def public_task(task, detail=False):
-    result = copy.deepcopy(task)
+    result = copy.deepcopy({key: value for key, value in task.items() if key not in ("agent_generation", "agent_instructions", "agent_packages", "agent_photo_history", "agent_pending_photos")})
+    if task["mode"] == agent.MODE:
+        result["agent_generation"] = agent.generation(task)
+    result.setdefault("publication_status", "published")
     for key, default in [('priority', 6), ('expected_hours', None), ('spec_id', ''), ('spec_name', '')]:
         result.setdefault(key, default)
     # 【新】一期只提供修改日志；旧库版本快照原样保留，不作为当前产品能力返回。
@@ -287,6 +305,8 @@ def validate_payload(body, existing=None):
     if existing:
         fixed = {key: copy.deepcopy(existing[key]) for key in
                  ("name", "project", "source", "mode", "location", "checkpoint")}
+        for key in ("home_id", "supplier_id", "plan_id", "plan_name"):
+            if key in existing: fixed[key] = copy.deepcopy(existing[key])
         fixed["prompt_ids"] = [p["id"] for p in existing["prompts"]]
         fixed["prompts"] = copy.deepcopy(existing["prompts"])
         for key, value in fixed.items():
@@ -298,7 +318,7 @@ def validate_payload(body, existing=None):
         editable = {key: copy.deepcopy(existing.get(key, '' if key.startswith('spec_') else None)) for key in
                     ("description", "spec_url", "spec_id", "spec_name", "tags", "generalization", "priority", "expected_hours")}
         editable['priority'] = existing.get('priority', 6)
-        allowed = set(fixed) | set(editable) | {"revision"}
+        allowed = set(fixed) | set(editable) | {"revision", "self_check"}
         if set(body) - allowed:
             errors["form"] = "仅支持修改优先级、预期采集时长、采集规范、位置泛化统计、标签和任务说明"
         body = {**fixed, **editable, **body}
@@ -313,10 +333,14 @@ def validate_payload(body, existing=None):
         if len(value) > maximum:
             errors[key] = f"最多 {maximum} 个字符"
         return value
-    data = {"name": text("name", 100, True), "project": text("project", 120, True),
+    data = {"name": text("name", 200, True), "project": text("project", 120, True),
             "source": text("source", 16, True), "mode": text("mode", 16),
             "description": text("description", 5000, True), "spec_url": text("spec_url", 2048),
             "location": text("location", 200), "checkpoint": text("checkpoint", 120)}
+    if "self_check" in body:
+        if type(body["self_check"]) is not bool: errors["self_check"]="请选择是否自检"
+        data["self_check"]=body["self_check"]
+    elif existing and "self_check" in existing: data["self_check"]=existing["self_check"]
     data.update(spec_id=text('spec_id', 64), spec_name=text('spec_name', 160))
     priority = body.get('priority', 3)
     if type(priority) is not int or not 1 <= priority <= 9:
@@ -365,7 +389,12 @@ def validate_payload(body, existing=None):
     else:
         data["checkpoint"] = ""
     if data["source"] == "udas":
-        data["mode"] = ""
+        data["mode"] = body.get("mode") if body.get("mode") in ("自由采集", "指令采集", "指令包采集", agent.MODE) else (existing or {}).get("mode", "")
+        if existing:
+            for key in ("home_id", "supplier_id", "plan_id", "plan_name"):
+                if key in existing: data[key] = copy.deepcopy(existing[key])
+            from s028 import role
+            if role() == "supplier": data["expected_hours"] = existing.get("expected_hours")
     else:
         data["location"] = ""
     data["generalization"] = []
@@ -432,6 +461,9 @@ def register_collection(app, render_page, projects, checkpoints):
     @bp.get(BASE + "/<task_id>")
     @bp.get(BASE + "/<task_id>/edit")
     def page(task_id=None):
+        from s028 import role
+        if role() != 'admin' and (request.path.endswith('/new') or request.path.endswith('/edit')):
+            abort(403, description='供应商无权创建或编辑采集任务')
         if task_id:
             with database() as conn:
                 canonical_id = get_task(conn, task_id)["id"]
@@ -440,17 +472,30 @@ def register_collection(app, render_page, projects, checkpoints):
                 if request.query_string:
                     target += "?" + request.query_string.decode("ascii")
                 return redirect(target, code=302)
-        bootstrap = {"base": BASE, "api": API, "user": USER,
+        from s028 import role, supplier_id
+        bootstrap = {"role": role(), "supplier_id": supplier_id(), "base": BASE, "api": API, "user": USER,
                      "projects": [{"id": p["id"], "name": p["name"]} for p in projects],
                      "checkpoints": [{"id": str(c["id"]), "name": c["name"], "status": c["status"]} for c in checkpoints],
                      "prompts": PROMPTS, "operators": OPERATORS}
         content = render_template("post_training_collection/page.html", bootstrap=bootstrap)
-        return render_page("数据采集", content, active=BASE, module="data", breadcrumb='数据平台 / <a href="'+BASE+'">数据采集</a>', mvp_note=None)
+        return render_page("采集任务", content, active=BASE, module="data", breadcrumb='数据平台 / <a href="'+BASE+'">数据采集</a>', mvp_note=None)
+
+    @bp.get(API + '/udas-options')
+    def udas_options():
+        from s028 import state
+        from udas_resources import options
+        with state() as catalog, database() as conn:
+            editing = request.args.get('editing_task_id')
+            if editing: editing=get_task(conn,editing)['id']
+            return jsonify(**options(catalog, conn, editing))
 
     @bp.get(API + "/tasks")
     def list_tasks():
         with database() as conn:
             tasks = [public_task(json.loads(row["payload"])) for row in conn.execute("SELECT payload FROM collection_tasks ORDER BY rowid DESC")]
+            from s028 import role, supplier_id
+            if role() == 'supplier':
+                tasks = [t for t in tasks if t.get('source') == 'udas' and t.get('supplier_id') == supplier_id() and t.get('publication_status') != 'draft']
             linked_counts = {}
             if conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='collection_processing'").fetchone():
                 for row in conn.execute('SELECT payload FROM collection_processing'):
@@ -515,41 +560,101 @@ def register_collection(app, render_page, projects, checkpoints):
     @bp.get(API + "/tasks/<task_id>")
     def detail(task_id):
         with database() as conn:
-            return jsonify(task=public_task(get_task(conn, task_id), detail=True))
+            task=get_task(conn, task_id)
+            from s028 import role, supplier_id
+            if role() == 'supplier' and (task.get('supplier_id') != supplier_id() or task.get('publication_status') == 'draft'): abort(404)
+            return jsonify(task=public_task(task, detail=True))
+
+    @bp.post(API + "/tasks/<task_id>/recordings/<record_id>/self-check")
+    def self_check_record(task_id, record_id):
+        from s028 import role, supplier_id
+        if role() != 'supplier': abort(403)
+        body = request.get_json(silent=True) or {}
+        result = body.get('result')
+        if result not in ('合格', '不合格'): return jsonify(error='请选择合格或不合格'), 400
+        with database() as conn, conn:
+            conn.execute('BEGIN IMMEDIATE')
+            task = get_task(conn, task_id)
+            if task.get('supplier_id') != supplier_id() or task.get('publication_status') == 'draft': abort(404)
+            record = next((r for r in task['records'] if r.get('id') == record_id), None)
+            if not record: abort(404)
+            if task.get('self_check') is False or record.get('self_check_result') in ('合格','不合格') or record.get('upload') != 'uploaded':
+                return jsonify(error='该数据当前不能自检'), 409
+            record['self_check_result'] = result
+            conn.execute('UPDATE collection_tasks SET payload=? WHERE id=?', (json.dumps(task, ensure_ascii=False), task['id']))
+            return jsonify(task=public_task(task, detail=True))
 
     @bp.post(API + "/tasks")
+    @bp.post(API + "/tasks/batch")
     def create():
+        from s028 import state, role
+        from udas_resources import validate as validate_udas
+        if role() != 'admin':
+            return jsonify(error='供应商无权创建采集任务'), 403
         body = request.get_json(silent=True)
-        request_key = request.headers.get("Idempotency-Key", "")
-        if request_key and (len(request_key) > 128 or not request_key.isascii() or not all(c.isalnum() or c in "-_:" for c in request_key)):
-            return jsonify(error="创建请求标识无效，请重新打开创建页"), 400
-        fingerprint = hashlib.sha256(json.dumps(body, sort_keys=True, ensure_ascii=False, separators=(",", ":")).encode("utf-8")).hexdigest()
-        with database() as conn, conn:
-            conn.execute("BEGIN IMMEDIATE")
+        if not isinstance(body, dict):
+            return jsonify(errors={'form': '请求内容无效'}), 422
+        batch = request.path.endswith('/batch')
+        home_ids = body.get('home_ids') if batch else [body.get('home_id')]
+        if batch and (body.get('source') != 'udas' or not isinstance(home_ids, list) or not home_ids or len(home_ids) > 100 or any(not isinstance(h, str) for h in home_ids) or len(set(home_ids)) != len(home_ids)):
+            return jsonify(errors={'home_ids': '请选择1–100套房源，每套房源仅能选择一次'}), 422
+        overrides = body.get('hours_by_home', {})
+        if not isinstance(overrides, dict) or any(key not in home_ids for key in overrides):
+            return jsonify(errors={'expected_hours': '房源时长配置无效'}), 422
+        request_key = request.headers.get('Idempotency-Key', '')
+        if request_key and (len(request_key) > 128 or not request_key.isascii() or not all(c.isalnum() or c in '-_:' for c in request_key)):
+            return jsonify(error='创建请求标识无效，请重新打开创建页'), 400
+        fingerprint = hashlib.sha256(json.dumps(body, sort_keys=True, ensure_ascii=False, separators=(',', ':')).encode('utf-8')).hexdigest()
+        with (state() if body.get('source') == 'udas' else nullcontext(None)) as catalog, database() as conn, conn:
+            conn.execute('BEGIN IMMEDIATE')
             if request_key:
-                previous = conn.execute("SELECT fingerprint, task_id FROM collection_create_requests WHERE actor=? AND request_key=?", (USER, request_key)).fetchone()
+                previous = conn.execute('SELECT fingerprint, task_id FROM collection_create_requests WHERE actor=? AND request_key=?', (USER, request_key)).fetchone()
                 if previous:
-                    if previous["fingerprint"] != fingerprint:
-                        return jsonify(error="本次创建请求已成功，内容与原请求不同，请先核对已创建的任务", task_id=previous["task_id"]), 409
-                    return jsonify(task=public_task(get_task(conn, previous["task_id"]), True), replayed=True), 200
-            resolved, errors = resolve_spec(conn, body)
-            data, validation_errors = validate_payload(resolved)
-            errors.update(validation_errors)
-            if errors:
-                return jsonify(errors=errors), 422
+                    if previous['fingerprint'] != fingerprint:
+                        return jsonify(error='本次创建请求已成功，内容与原请求不同，请先核对已创建的任务', task_id=previous['task_id']), 409
+                    first = get_task(conn, previous['task_id'])
+                    result = dict(task=public_task(first, True), replayed=True)
+                    if batch: result['tasks'] = [public_task(get_task(conn, tid), True) for tid in first.get('batch_task_ids', [first['id']])]
+                    return jsonify(**result), 200
+            pending = []
+            # Validate every house before any write: an invalid row cancels the full batch.
+            for home_id in home_ids:
+                item = {**body, 'home_id': home_id}
+                if batch:
+                    item['expected_hours'] = overrides.get(home_id)
+                    home = next((h for h in catalog['homes'] if h['id'] == home_id), None)
+                    if 'supplier_id' not in body and home: item['supplier_id'] = home['supplier_id']
+                    names = body.get('names_by_home', {})
+                    if not isinstance(names, dict): return jsonify(errors={'home_ids': '任务名称配置无效'}), 422
+                    if home_id in names: item['name'] = names[home_id]
+                resolved, errors = resolve_spec(conn, item)
+                data, validation_errors = validate_payload(resolved)
+                errors.update(validation_errors)
+                if data.get('source') == 'udas': errors.update(validate_udas(data, item, catalog, conn))
+                if errors:
+                    if batch: errors = {k: (f'{home_id}：' + v) for k, v in errors.items()}
+                    return jsonify(errors=errors), 422
+                pending.append(data)
+            number = int(conn.execute("SELECT value FROM collection_meta WHERE key='next_task_id'").fetchone()['value'])
+            if number + len(pending) - 1 > 99999:
+                return jsonify(error='五位任务编号已用完，无法创建新任务'), 409
             stamp = now()
-            data.update(status="open", creator=USER, created_at=stamp, updated_at=stamp,
-                        revision=1, records=[], events=[{"at": stamp, "actor": USER, "title": "创建采集任务", "detail": "已生成任务 ID，等待采集。"}])
-            number = int(conn.execute("SELECT value FROM collection_meta WHERE key='next_task_id'").fetchone()["value"])
-            if number > 99999:
-                return jsonify(error="五位任务编号已用完，无法创建新任务"), 409
-            data["id"] = f"{number:05d}"
-            bind_spec(conn, data)
-            conn.execute("INSERT INTO collection_tasks VALUES (?, ?)", (data["id"], json.dumps(data, ensure_ascii=False)))
-            conn.execute("UPDATE collection_meta SET value=? WHERE key='next_task_id'", (str(number + 1),))
-            if request_key:
-                conn.execute("INSERT INTO collection_create_requests VALUES (?, ?, ?, ?)", (USER, request_key, fingerprint, data["id"]))
-        return jsonify(task=public_task(data, True)), 201
+            task_ids = [f'{number+i:05d}' for i in range(len(pending))]
+            jobs = []
+            for index, data in enumerate(pending):
+                if batch and len(pending) > 1 and not body.get('names_by_home'): data['name'] = (data['name'][:85] + ' · ' + data['home_id'])[:100]
+                data.update(publication_status='published' if body.get('publish') is True else 'draft', id=task_ids[index], status='open', creator=USER, created_at=stamp, updated_at=stamp, revision=1, records=[], events=[{'at': stamp, 'actor': USER, 'title': '创建采集任务', 'detail': '已生成任务 ID，等待采集。'}])
+                if batch: data['batch_task_ids'] = task_ids
+                jobs.append(agent.queue(data))
+                bind_spec(conn, data)
+                conn.execute('INSERT INTO collection_tasks VALUES (?, ?)', (data['id'], json.dumps(data, ensure_ascii=False)))
+            conn.execute("UPDATE collection_meta SET value=? WHERE key='next_task_id'", (str(number+len(pending)),))
+            if request_key: conn.execute('INSERT INTO collection_create_requests VALUES (?, ?, ?, ?)', (USER, request_key, fingerprint, task_ids[0]))
+        for job in jobs:
+            agent.submit(app, job)
+        result = dict(task=public_task(pending[0], True))
+        if batch: result['tasks'] = [public_task(t, True) for t in pending]
+        return jsonify(**result), 201
 
     @bp.get(API + "/tasks/<task_id>/collection-check")
     def collection_check(task_id):
@@ -562,6 +667,7 @@ def register_collection(app, render_page, projects, checkpoints):
             task = get_task(conn, task_id)
         # 兼容历史卡片URL，但不再根据其版本参数拦截；始终读取最新任务与开关状态。
         reason = "closed" if task["status"] != "open" else "ready"
+        if task.get("publication_status") == "draft": reason = "unpublished"
         response = jsonify(can_start=reason == "ready", reason=reason,
                            checked_at=now(), task=public_task(task, True))
         response.headers["Cache-Control"] = "no-store"
@@ -613,6 +719,8 @@ def register_collection(app, render_page, projects, checkpoints):
         with database() as conn, conn:
             conn.execute("BEGIN IMMEDIATE")
             task = get_task(conn, task_id)
+            if task.get('publication_status') == 'draft':
+                return jsonify(error='任务未发布，不能开始采集', code='task_unpublished', can_start=False), 409
             record, errors = recording_payload(body, now())
             if errors:
                 return jsonify(errors=errors), 422
@@ -625,6 +733,8 @@ def register_collection(app, render_page, projects, checkpoints):
                         return jsonify(error="Recording ID 已被其他录制信息使用", code="recording_conflict"), 409
                 if "prompt_id" in body and body["prompt_id"] != (existing.get("prompt") or {}).get("id"):
                     return jsonify(error="Recording ID 对应的 Prompt 不一致", code="recording_conflict"), 409
+                if existing.get("agent_instruction_id") != body.get("agent_instruction_id"):
+                    return jsonify(error="Recording ID 对应的 Agent 指令不一致"), 409
                 return jsonify(recording=copy.deepcopy(existing), task=public_task(task, True), replayed=True), 200
             if task["status"] != "open":
                 response = jsonify(error="任务已结束，不能开始新的录制", code="task_closed", can_start=False,
@@ -639,6 +749,16 @@ def register_collection(app, render_page, projects, checkpoints):
                     prompt = prompts[0]
                 if not prompt:
                     return jsonify(errors={"prompt_id": "请选择任务绑定的实际执行 Prompt"}), 422
+            if task["mode"] == agent.MODE:
+                instruction_id = body.get("agent_instruction_id")
+                package = next((p for p in task.get("agent_packages", []) if p.get("claimed")
+                                and p["id"] == body.get("agent_package_id") and instruction_id in p["instruction_ids"]), None)
+                if package is None:
+                    return jsonify(error="请选择已领取指令包中的有效 Agent 指令"), 422
+                if body.get("agent_demo") and not task.get("agent_demo"):
+                    return jsonify(error="该任务需要使用采集设备"), 422
+                record["agent_instruction_id"] = instruction_id
+                record["agent_package_id"] = package["id"]
             record.update({"task_id": task["id"], "accepted_at": stamp, "upload": "uploading",
                            "quality": "pending", "collection_result": None,
                            "prompt": copy.deepcopy(prompt),
@@ -698,13 +818,40 @@ def register_collection(app, render_page, projects, checkpoints):
                          (json.dumps(task, ensure_ascii=False), task["id"]))
         return jsonify(recording=copy.deepcopy(record), task=public_task(task, True)), 200
 
+    @bp.delete(API + '/tasks/<task_id>')
+    @bp.post(API + '/tasks/<task_id>/publish')
+    def publication(task_id):
+        from s028 import require_admin
+        require_admin()
+        body=request.get_json(silent=True) or {}
+        with database() as conn, conn:
+            conn.execute('BEGIN IMMEDIATE')
+            task=get_task(conn,task_id)
+            if body.get('revision') != task['revision']: return jsonify(error='任务已更新，请刷新'),409
+            if request.method == 'DELETE':
+                if task.get('publication_status','published') != 'draft': return jsonify(error='已发布任务不可删除'),409
+                conn.execute('DELETE FROM collection_create_requests WHERE task_id=?',(task_id,))
+                conn.execute('DELETE FROM collection_tasks WHERE id=?',(task_id,))
+                return jsonify(ok=True)
+            if task.get('publication_status','published') == 'published': return jsonify(task=public_task(task,True))
+            task['publication_status']='published'
+            job = agent.queue(task)
+            task['revision']+=1
+            task['updated_at']=now()
+            task['events'].append(dict(at=now(),actor=USER,title='发布采集任务',detail='任务已发布，可开始采集。'))
+            conn.execute('UPDATE collection_tasks SET payload=? WHERE id=?',(json.dumps(task,ensure_ascii=False),task_id))
+        agent.submit(app, job)
+        return jsonify(task=public_task(task,True))
+
     @bp.patch(API + "/tasks/<task_id>")
     @bp.post(API + "/tasks/<task_id>/state")
     def update(task_id):
+        from s028 import require_admin, state as catalog_state
+        require_admin()
         body = request.get_json(silent=True)
         if not isinstance(body, dict):
             return jsonify(error="请求内容无效"), 400
-        with database() as conn, conn:
+        with catalog_state() as catalog, database() as conn, conn:
             conn.execute("BEGIN IMMEDIATE")
             task = get_task(conn, task_id)
             if type(body.get("revision")) is not int or body["revision"] != task["revision"]:
@@ -712,6 +859,7 @@ def register_collection(app, render_page, projects, checkpoints):
             title, description, changes = "", "", []
             stamp = now()
             if request.path.endswith("/state"):
+                if task.get("publication_status") == "draft": return jsonify(error="未发布任务不能切换采集状态"),409
                 state = body.get("status")
                 if state not in ("open", "closed"):
                     return jsonify(error="采集状态无效"), 422
@@ -723,7 +871,17 @@ def register_collection(app, render_page, projects, checkpoints):
                 description = "停止新录制，保留在途录制、合法补传和后续处理。" if state == "closed" else "允许继续采集，原有录制和处理结果保持。"
             else:
                 resolved, errors = resolve_spec(conn, body)
-                data, validation_errors = validate_payload(resolved, task)
+                draft = task.get('publication_status') == 'draft'
+                if draft:
+                    resolved = {**task, **resolved}
+                    if resolved.get('source') == 'udas':
+                        selected_home=next((h for h in catalog['homes'] if h['id']==resolved.get('home_id')),None)
+                        if selected_home: resolved['supplier_id']=selected_home['supplier_id']
+                    resolved['prompt_ids'] = body.get('prompt_ids',[p['id'] for p in task.get('prompts',[])])
+                data, validation_errors = validate_payload(resolved, None if draft else task)
+                if draft and data.get('source') == 'udas':
+                    from udas_resources import validate as validate_udas
+                    validation_errors.update(validate_udas(data,{**resolved,'_editing_task_id':task_id},catalog,conn))
                 errors.update(validation_errors)
                 if errors:
                     return jsonify(errors=errors), 422
@@ -734,9 +892,9 @@ def register_collection(app, render_page, projects, checkpoints):
                 # 等价保存不产生无意义日志，也不修改并发修订号或更新时间。
                 if data == old_config:
                     return jsonify(task=public_task(task, True), unchanged=True)
-                labels = {"description": "任务说明", "spec_url": "采集规范", "spec_name": "规范名称", "priority": "优先级", "expected_hours": "预期采集时长（小时）", "tags": "任务标签", "generalization": "位置泛化统计"}
+                labels = {"self_check": "是否自检", "description": "任务说明", "spec_url": "采集规范", "spec_name": "规范名称", "priority": "优先级", "expected_hours": "预期采集时长（小时）", "tags": "任务标签", "generalization": "位置泛化统计"}
                 changes = [{"field": key, "label": label, "before": old_config[key], "after": copy.deepcopy(data[key])}
-                           for key, label in labels.items() if old_config[key] != data[key]]
+                           for key, label in labels.items() if key in data and old_config.get(key) != data[key]]
                 task.update(data)
                 title, description = "更新采集任务", "已更新：" + "、".join(change["label"] for change in changes)
             task["revision"] += 1
@@ -749,4 +907,5 @@ def register_collection(app, render_page, projects, checkpoints):
             conn.execute("UPDATE collection_tasks SET payload=? WHERE id=?", (json.dumps(task, ensure_ascii=False), task["id"]))
         return jsonify(task=public_task(task, True))
 
+    agent.register(bp, API, database, get_task)
     app.register_blueprint(bp)

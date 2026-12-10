@@ -424,6 +424,7 @@
       this._selected=new Set((this.getAttribute('value')||'').split('|').filter(value=>this._options.includes(value)));
       this.innerHTML=`<div class="workbench-multi-select__trigger input-like" role="button" tabindex="0" aria-haspopup="listbox" aria-expanded="false"><span class="workbench-multi-select__value"></span><img src="${assets}icon-chevron.svg" alt=""></div><div class="workbench-multi-select__popover" hidden><div class="workbench-multi-select__options" role="listbox" aria-multiselectable="true">${this._options.map(option=>`<button type="button" data-multi-option="${option}" role="option">${option}<span>✓</span></button>`).join('')}</div><button class="workbench-multi-select__clear" type="button">清除已选项</button></div>`;
       this._trigger=this.querySelector('.workbench-multi-select__trigger');this._popover=this.querySelector('.workbench-multi-select__popover');
+      this._search = window.workbenchOptionSearch.attach(this._popover, {options: '[data-multi-option]', groups: '.action-element-group', onFilter: () => { if (!this._popover.hidden) this._positionPopover(); }});
       this._renderValue();
       this._trigger.addEventListener('click',event=>{if(event.target.closest('[data-remove-value]'))return;this._setOpen(this._popover.hidden);});
       this._trigger.addEventListener('keydown',event=>{if(event.key==='Enter'||event.key===' '){event.preventDefault();this._setOpen(this._popover.hidden);}});
@@ -436,7 +437,7 @@
     disconnectedCallback(){document.removeEventListener('click',this._outsideClick);document.removeEventListener('keydown',this._escapeKey);window.removeEventListener('resize',this._viewportChange);window.removeEventListener('scroll',this._viewportChange,true);}
     _renderValue(){const value=this.querySelector('.workbench-multi-select__value'),placeholder=this.getAttribute('placeholder')||'请选择';value.innerHTML=this._selected.size?[...this._selected].map(item=>`<span class="workbench-multi-select__tag">${item}<button type="button" data-remove-value="${item}" aria-label="移除${item}">×</button></span>`).join(''):`<span class="workbench-multi-select__placeholder">${placeholder}</span>`;this.querySelectorAll('[data-multi-option]').forEach(option=>{const active=this._selected.has(option.dataset.multiOption);option.classList.toggle('is-selected',active);option.setAttribute('aria-selected',String(active));});}
     _positionPopover(){const bounds=this._trigger.getBoundingClientRect(),width=Math.min(bounds.width,window.innerWidth-bounds.left-12);this._popover.style.width=`${width}px`;this._popover.style.left=`${Math.max(12,bounds.left)}px`;this._popover.style.top=`${Math.max(12,bounds.top-this._popover.offsetHeight-8)}px`;}
-    _setOpen(open){this._popover.hidden=!open;this._trigger.setAttribute('aria-expanded',String(open));this._trigger.classList.toggle('is-open',open);if(open)requestAnimationFrame(()=>this._positionPopover());}
+    _setOpen(open){this._popover.hidden=!open;this._trigger.setAttribute('aria-expanded',String(open));this._trigger.classList.toggle('is-open',open);if(open){this._search.update();this._search.focus();}}
     _emitChange(){this.dispatchEvent(new CustomEvent('multi-select-change',{bubbles:true,detail:{values:[...this._selected]}}));}
     get values(){return [...this._selected];}
     setValues(values,emit=false){this._selected=new Set((values||[]).filter(value=>this._options.includes(value)));this._renderValue();if(emit)this._emitChange();}
@@ -513,7 +514,41 @@
       const instruction=collectionInstruction || (isLong
         ?'归位书本与笔记本：将散落在桌面、椅面和地面的书本与笔记本逐一整理，按照书本、笔记本分类后放回书架指定位置；摆放时保持书脊朝外、整体竖直，同类物品集中排列，并确保书架前方及周边没有遗漏物品，完成后将双手移出操作区域。'
         :'归位书本与笔记本：将散落的书本和笔记本整理并放回书架指定位置，保持竖立排列或按类别分层摆放，便于查找和取用');
-      this.innerHTML=`<div class="workbench-instruction${isLong?' workbench-instruction--expandable':''}"${isLong?' aria-expanded="false"':''}><span class="workbench-instruction__inline"><b>采集指令</b><i aria-hidden="true"></i><span>${escapeText(instruction)}</span></span>${isLong?'<button class="workbench-instruction__expand" type="button" aria-expanded="false"><span>展开</span><i aria-hidden="true"></i></button>':''}</div>`;
+      const references=JSON.parse(this.dataset.references || '[]');
+      this.innerHTML=`<div class="workbench-instruction${isLong?' workbench-instruction--expandable':''}"${isLong?' aria-expanded="false"':''}><span class="workbench-instruction__inline"><b>采集指令</b><i aria-hidden="true"></i><span>${escapeText(instruction)}</span></span>${isLong?'<button class="workbench-instruction__expand" type="button" aria-expanded="false"><span>展开</span><i aria-hidden="true"></i></button>':''}${references.length?'<button type="button" class="workbench-reference-toggle" aria-expanded="true" aria-controls="workbench-reference-panel">房源图片</button>':''}</div>
+        ${references.length?`<div id="workbench-reference-panel" class="workbench-reference-panel">
+          ${references.map((url,index)=>`<button type="button" class="workbench-reference-thumbnail" data-reference-index="${index}" aria-label="放大房源图片 ${index+1}"><img src="${escapeText(url)}" alt=""></button>`).join('')}
+        </div><dialog class="workbench-reference-preview" aria-label="房源图片预览">
+          <form method="dialog"><button type="submit" autofocus>关闭</button></form>
+          <img alt="">
+        </dialog>`:''}`;
+      const referenceButton=this.querySelector('.workbench-reference-toggle');
+      if(referenceButton){
+        const referencePanel=this.querySelector('.workbench-reference-panel');
+        const setExpanded=expanded=>{
+          referenceButton.setAttribute('aria-expanded',String(expanded));
+          referencePanel.hidden=!expanded;
+        };
+        const timer=setTimeout(()=>setExpanded(false),3000);
+        const preview=this.querySelector('.workbench-reference-preview');
+        const previewImage=preview.querySelector('img');
+        referencePanel.addEventListener('click',event=>{
+          const thumbnail=event.target.closest('[data-reference-index]');
+          if(!thumbnail)return;
+          clearTimeout(timer);
+          const index=Number(thumbnail.dataset.referenceIndex);
+          previewImage.src=references[index];
+          previewImage.alt=`房源图片 ${index+1}`;
+          preview.showModal();
+        });
+        preview.addEventListener('click',event=>{
+          if(event.target===preview)preview.close();
+        });
+        referenceButton.onclick=()=>{
+          clearTimeout(timer);
+          setExpanded(referencePanel.hidden);
+        };
+      }
       const button=this.querySelector('.workbench-instruction__expand');
       if(button)button.addEventListener('click',()=>{
         const panel=this.querySelector('.workbench-instruction');
@@ -582,6 +617,16 @@
         {start:'00:21',end:'00:27',duration:'00:06',description:'将散落书本整理并竖直放回书架（前端测试V4 预标注片段 5）',error:'',unavailable:false},
         {start:'00:27',end:'00:32',duration:'00:05',description:'将笔记本按类别放回指定位置（前端测试V4 预标注片段 6）',error:'',unavailable:false}
       ];
+      if (!this.hasAttribute('variant')) {
+        this._automaticDescriptions = Object.freeze([
+          '整理桌面物品',
+          '移动桌上的物品',
+          '操作抽屉',
+          '移动桌上的纸盒',
+          '将书本放回书架',
+          '整理并归位笔记本',
+        ]);
+      }
       const reasons=['片段范围错误','片段范围错位','动作开始边界偏早','动作开始边界偏晚','动作结束边界偏早','动作结束边界偏晚','描述与画面不一致'];
       const errorSelector=`<button type="button" class="input-like error-trigger is-placeholder" data-action="error" aria-haspopup="listbox" aria-expanded="false"><span data-error>请选择错误原因</span><img src="${assets}icon-chevron.svg" alt=""></button></div></section><div class="error-popover" role="dialog" aria-label="选择错误原因" hidden><div class="error-options" role="listbox">${reasons.map(reason=>`<button class="error-option" type="button" data-reason="${reason}" role="option">${reason}<span>✓</span></button>`).join('')}</div><button class="error-popover__clear" type="button" data-action="clear-error">清除错误原因</button></div>`;
       if(this.getAttribute('variant')==='variant-2'){
@@ -620,7 +665,7 @@ this.innerHTML=`<div class="segment-editor-component"><section class="card form-
         document.addEventListener('segment-change',this._externalChange);document.addEventListener('click',this._documentClick);document.addEventListener('keydown',this._documentKeydown);window.addEventListener('resize',this._windowResize);this._setSeveritySegment(2,false);
         return;
       }
-      this.innerHTML=`<div class="segment-editor-component"><section class="card form-card"><div class="form-row form-row--meta"><div class="segment-meta"><span class="segment-current segment-current--code">01-<b class="current-segment-value" data-number>02</b></span><span>开始时间</span><b data-start>00:11</b><span>结束时间</span><b data-end>00:15</b><span>时长</span><b data-duration>00:04</b></div><div class="segment-actions" aria-label="片段操作"><button class="segment-action segment-action--navigate" type="button" data-action="previous">上一段 <kbd>⌘↑</kbd></button><button class="segment-action segment-action--navigate" type="button" data-action="next">下一段 <kbd>⌘↓</kbd></button><button class="segment-action segment-action--danger" type="button" data-action="delete">删除 <kbd>⌘⌫</kbd></button><button class="segment-action" type="button" data-action="unavailable" aria-pressed="false">无法标注 <kbd>⌘/</kbd></button></div></div><div class="form-row"><span class="field-label">描述</span><div class="input-like input-like--description"><span class="description-value" data-description></span><span class="unavailable-tag" hidden>无法标注<button type="button" data-action="clear-unavailable" aria-label="关闭无法标注状态">×</button></span></div></div><div class="form-row form-row--error"><span class="field-label">错误原因</span><button type="button" class="input-like error-trigger" data-action="error" aria-haspopup="listbox" aria-expanded="false"><span data-error></span><img src="${assets}icon-chevron.svg" alt=""></button></div></section><div class="error-popover" role="dialog" aria-label="选择错误原因" hidden><div class="error-options" role="listbox">${reasons.map(reason=>`<button class="error-option" type="button" data-reason="${reason}" role="option">${reason}<span>✓</span></button>`).join('')}</div><button class="error-popover__clear" type="button" data-action="clear-error">清除错误原因</button></div></div>`;
+      this.innerHTML=`<div class="segment-editor-component"><section class="card form-card"><div class="form-row form-row--meta"><div class="segment-meta"><span class="segment-current segment-current--code">01-<b class="current-segment-value" data-number>02</b></span><span>开始时间</span><b data-start>00:11</b><span>结束时间</span><b data-end>00:15</b><span>时长</span><b data-duration>00:04</b></div><div class="segment-actions" aria-label="片段操作"><button class="segment-action segment-action--navigate" type="button" data-action="previous">上一段 <kbd>⌘↑</kbd></button><button class="segment-action segment-action--navigate" type="button" data-action="next">下一段 <kbd>⌘↓</kbd></button><button class="segment-action segment-action--danger" type="button" data-action="delete">删除 <kbd>⌘⌫</kbd></button><button class="segment-action" type="button" data-action="unavailable" aria-pressed="false">无法标注 <kbd>⌘/</kbd></button></div></div><div class="semantic-auto-description" data-automatic-description hidden><span>自动化标注：</span><span class="semantic-auto-description__text"></span></div><div class="form-row"><span class="field-label">描述</span><div class="input-like input-like--description"><span class="description-value" data-description></span><span class="unavailable-tag" hidden>无法标注<button type="button" data-action="clear-unavailable" aria-label="关闭无法标注状态">×</button></span></div></div><div class="form-row form-row--error"><span class="field-label">错误原因</span><button type="button" class="input-like error-trigger" data-action="error" aria-haspopup="listbox" aria-expanded="false"><span data-error></span><img src="${assets}icon-chevron.svg" alt=""></button></div></section><div class="error-popover" role="dialog" aria-label="选择错误原因" hidden><div class="error-options" role="listbox">${reasons.map(reason=>`<button class="error-option" type="button" data-reason="${reason}" role="option">${reason}<span>✓</span></button>`).join('')}</div><button class="error-popover__clear" type="button" data-action="clear-error">清除错误原因</button></div></div>`;
       this.addEventListener('click',event=>this._handleClick(event));
       this._externalChange=event=>{if(event.target!==this&&event.detail?.index)this.setSegment(event.detail.index,false);};
       this._documentClick=event=>{if(!this.contains(event.target))this._setErrorOpen(false);};
@@ -656,7 +701,11 @@ this.innerHTML=`<div class="segment-editor-component"><section class="card form-
     }
     _setUnavailable(value,persist=true){this._unavailable=value;if(persist)this._segments[this._index-1].unavailable=value;const description=this.querySelector('.input-like--description'),descriptionValue=description?.querySelector('[data-description]');description?.classList.toggle('is-unavailable',value);descriptionValue?.setAttribute('aria-disabled',String(value));this.querySelector('.unavailable-tag').hidden=!value;const button=this.querySelector('[data-action=unavailable]');button.classList.toggle('is-active',value);button.setAttribute('aria-pressed',String(value));if(persist)this._emitUpdate();}
     _positionErrorPopover(){const trigger=this.querySelector('.error-trigger'),popover=this.querySelector('.error-popover'),bounds=trigger.getBoundingClientRect(),left=Math.max(12,bounds.left),width=Math.min(bounds.width,window.innerWidth-left-12);popover.style.width=`${width}px`;popover.style.left=`${left}px`;popover.style.top=`${Math.max(12,bounds.top-popover.offsetHeight-8)}px`;}
-    _setErrorOpen(open){const popover=this.querySelector('.error-popover'),trigger=this.querySelector('.error-trigger');popover.hidden=!open;trigger.classList.toggle('is-open',open);trigger.setAttribute('aria-expanded',String(open));this.querySelectorAll('[data-reason]').forEach(button=>button.setAttribute('aria-selected',String(button.classList.contains('is-selected'))));if(open)requestAnimationFrame(()=>this._positionErrorPopover());}
+    _setErrorOpen(open){const popover=this.querySelector('.error-popover'),trigger=this.querySelector('.error-trigger');popover.hidden=!open;trigger.classList.toggle('is-open',open);trigger.setAttribute('aria-expanded',String(open));this.querySelectorAll('[data-reason]').forEach(button=>button.setAttribute('aria-selected',String(button.classList.contains('is-selected'))));if(open){
+      this._errorSearch ||= window.workbenchOptionSearch.attach(popover, {options:'[data-reason]', onFilter:()=>this._positionErrorPopover()});
+      this._errorSearch.update();
+      this._errorSearch.focus();
+    }}
     setRejectedSegment(range){
       if(this.hasAttribute('variant'))return;
       this._rejectedSegment=range;
@@ -664,6 +713,7 @@ this.innerHTML=`<div class="segment-editor-component"><section class="card form-
       const errorRow=this.querySelector('.error-trigger')?.closest('.form-row');if(errorRow)errorRow.hidden=Boolean(range);
       this.querySelectorAll('[data-action="delete"],[data-action="unavailable"]').forEach(button=>button.disabled=Boolean(range));
       if(!range)return;
+      this.querySelector('[data-automatic-description]').hidden = true;
       this._setErrorOpen(false);
       this.querySelector('.unavailable-tag').hidden=true;
       this.querySelector('.input-like--description')?.classList.remove('is-unavailable');
@@ -674,8 +724,15 @@ this.innerHTML=`<div class="segment-editor-component"><section class="card form-
       this.querySelector('[data-description]').textContent='失误片段，无需标注';
       this.querySelector('[data-description]').setAttribute('aria-disabled','true');
     }
+    _showAutomaticDescription(index) {
+      const row = this.querySelector('[data-automatic-description]');
+      const text = this._automaticDescriptions[index - 1] || '';
+      row.querySelector('.semantic-auto-description__text').textContent = text;
+      row.title = text;
+      row.hidden = !text;
+    }
     _emitUpdate(){const data=this._segments[this._index-1];this.dispatchEvent(new CustomEvent('segment-update',{bubbles:true,detail:{index:this._index,error:data.error,unavailable:data.unavailable}}));}
-    setSegment(index,emit=true){this.setRejectedSegment(null);if(this.getAttribute('variant')==='variant-2'||this.getAttribute('variant')==='variant-3')return this._setSeveritySegment(index,emit);const safe=Math.max(1,Math.min(this._segments.length,Number(index)||1)),{start,end,duration,description,error,unavailable}=this._segments[safe-1];this._index=safe;this.querySelector('[data-number]').textContent=String(safe).padStart(2,'0');this.querySelector('[data-start]').textContent=start;this.querySelector('[data-end]').textContent=end;this.querySelector('[data-duration]').textContent=duration;this.querySelector('[data-description]').textContent=description;this.querySelector('[data-description]').removeAttribute('aria-disabled');this.querySelector('[data-error]').textContent=error||'请选择错误原因';this.querySelector('.error-trigger').classList.toggle('is-placeholder',!error);this.querySelectorAll('[data-reason]').forEach(button=>button.classList.toggle('is-selected',button.dataset.reason===error));this._setUnavailable(unavailable,false);if(emit)this.dispatchEvent(new CustomEvent('segment-change',{bubbles:true,detail:{index:safe}}));}
+    setSegment(index,emit=true){this.setRejectedSegment(null);if(this.getAttribute('variant')==='variant-2'||this.getAttribute('variant')==='variant-3')return this._setSeveritySegment(index,emit);const safe=Math.max(1,Math.min(this._segments.length,Number(index)||1)),{start,end,duration,description,error,unavailable}=this._segments[safe-1];this._index=safe;this._showAutomaticDescription(safe);this.querySelector('[data-number]').textContent=String(safe).padStart(2,'0');this.querySelector('[data-start]').textContent=start;this.querySelector('[data-end]').textContent=end;this.querySelector('[data-duration]').textContent=duration;this.querySelector('[data-description]').textContent=description;this.querySelector('[data-description]').removeAttribute('aria-disabled');this.querySelector('[data-error]').textContent=error||'请选择错误原因';this.querySelector('.error-trigger').classList.toggle('is-placeholder',!error);this.querySelectorAll('[data-reason]').forEach(button=>button.classList.toggle('is-selected',button.dataset.reason===error));this._setUnavailable(unavailable,false);if(emit)this.dispatchEvent(new CustomEvent('segment-change',{bubbles:true,detail:{index:safe}}));}
   }
 
   const reviewSegments=[

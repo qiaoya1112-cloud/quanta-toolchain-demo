@@ -1,0 +1,23 @@
+<link rel="stylesheet" href="/static/s028/style.css">
+<section class="s28" data-page="{{ page }}">
+  <header class="s28-heading"><div>{% if page in ('home-editor', 'home-detail', 'task-detail') %}<div class="s28-title-row"><a href="{{ '/data/s028/homes' if page in ('home-editor','home-detail') else '/data/s028/self-check' if payload.role == 'supplier' else '/data/s028/tasks' }}" class="s28-back" aria-label="返回列表">←</a><h1>{{ title }}</h1>{% if page == 'home-editor' and payload.editing_home and payload.editing_home.reason %}<div class="s28-heading-reason" role="note"><span>驳回原因：</span>{{ payload.editing_home.reason }}</div>{% endif %}</div>{% else %}<h1>{{ title }}</h1>{% endif %}</div><div id="s28Actions"></div></header>
+  {% if page in ('home-editor', 'home-detail') %}
+  <div class="s28-editor-layout"><nav class="s28-editor-nav" aria-label="房源填写导航">
+    <a href="#s28Address" class="active">基础信息</a>
+    <a href="#s28Scene">场景信息</a>
+    <a href="#s28Props">道具信息</a>
+  </nav><div id="s28Editor" class="s28-editor"></div></div>
+  {% endif %}
+  <div {% if page in ('home-editor', 'home-detail') %}hidden{% endif %}>
+  <div id="s28TaskSummary"></div><div id="s28Tabs" class="s28-tabs" hidden></div>
+  <div id="s28Stats" class="s28-stats"></div>
+  <div class="s28-filter"><input id="s28Search" placeholder="搜索名称、地址或ID" aria-label="搜索"><select id="s28Status" aria-label="状态筛选"><option value="">全部状态</option></select><button class="btn" id="s28Reset">重置</button></div>
+  <div class="s28-surface" id="s28Main"></div>
+  <div id="s28Secondary"></div>
+  </div>
+</section>
+<dialog id="s28Dialog" class="s28-dialog"><header><div class="s28-dialog-heading"><h2 id="s28DialogTitle"></h2><span id="s28DialogState" hidden></span></div><div class="s28-dialog-tools"><button class="btn" type="button" id="s28SaveDraft" hidden>保存草稿</button><button type="button" id="s28Close" aria-label="关闭">×</button></div></header><div id="s28DialogBody"></div></dialog>
+<div id="s28Toast" class="s28-toast" role="status" hidden></div>
+<script id="s28Payload" type="application/json">{{ payload|tojson }}</script>
+<script src="/static/s028/tasks.js"></script>
+<script src="/static/s028/app.js"></script>
