@@ -8,6 +8,7 @@
   const esc=v=>String(v??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
   let source=null,jobs=[],activeJob=null,saving=false,requestKey=crypto.randomUUID(),collectionTasks=[];
   const configs={};
+  let selectedConclusions=['合格','失误'];
   const originalOpen=window.dprOpenProcessingTaskDrawer,originalSubmit=window.dprSubmitProcessingTask,originalClose=window.dprCloseProcessingTaskPage;
   const title=document.getElementById('processingTaskDrawerTitle');
   const sourceContext=document.createElement('div');sourceContext.className='dc-processing-source-context';sourceContext.hidden=true;
@@ -55,6 +56,7 @@
     drawer.querySelectorAll('#processingTaskAssignments .dpr-flow-node-card').forEach(card=>{
       configs[stage][card.dataset.node]={rule:card.querySelector('.dpr-node-rule-select')?.value||'',
         percent:Number(card.querySelector('.dpr-node-percent-input')?.value??100),
+        ...(card.querySelector('[data-result-inherit]')?{result_inheritance:{enabled:card.querySelector('[data-result-inherit]').value==='true',mode:card.querySelector('[data-result-mode]').value,task_id:card.querySelector('[data-result-mode]').value==='task_rule'?card.querySelector('[data-result-task]').value.trim():'',version:card.querySelector('[data-result-mode]').value==='rule'?card.querySelector('[data-result-version]').value:'any'}}:{}),
         assignments:[...card.querySelectorAll('.dpr-flow-assignment-row')].map(row=>({type:row.querySelector('.dpr-flow-assignment-type').value,target:row.querySelector('.dpr-flow-assignment-target').value}))};
     });
   }
@@ -72,6 +74,8 @@
         rule.value=node.rule;
       }
       if(percent&&card.dataset.percentEditing!=='true'){percent.value=node.percent??'';window.dprUpdateNodePercentage(percent);}
+      const inherit=card.querySelector('[data-result-inherit]'),version=card.querySelector('[data-result-version]');
+      if(inherit){inherit.value=String(node.result_inheritance?.enabled===true);const savedVersion=node.result_inheritance?.version||'';if(savedVersion&&![...version.options].some(o=>o.value===savedVersion))version.add(new Option('已配置成果版本 · '+savedVersion,savedVersion));version.value=savedVersion||'any';const task=card.querySelector('[data-result-task]');task.value=node.result_inheritance?.task_id||'';card.querySelector('[data-result-mode]').value=node.result_inheritance?.mode||'rule';syncInheritance(card);}
     });
   }
   // The existing form caches markup. Persist current property values to avoid
@@ -90,6 +94,7 @@
   }
   function context(sourceTask,job){
     source=sourceTask;activeJob=job||null;showError('');requestKey=crypto.randomUUID();
+    selectedConclusions=job?.annotation_conclusions?.slice()||['合格','失误'];renderHandoff();
     sourceIds=job?.source_ids?.slice()||(sourceTask?[sourceTask.id]:[]);
     for(const key of Object.keys(configs))delete configs[key];Object.assign(configs,JSON.parse(JSON.stringify(job?.configs||{})));
     const linked=!!sourceTask;
@@ -114,12 +119,13 @@
       if(![...project.options].some(o=>o.value===label))project.add(new Option(label,label));project.value=label;project.disabled=true;
     }
     lockSourceFilter();
+    drawer.querySelectorAll('.dc-result-inheritance').forEach(el=>el.remove());renderResultInheritance();restoreSavedNodes();
   }
   window.dprOpenProcessingTaskDrawer=function(mode,trigger){
     const isLinked=trigger?.dataset.collectionLinked==='true';
     drawer.dataset.editingExisting=String(isLinked&&mode==='edit'&&!!jobs.find(j=>j.id===trigger.dataset.taskId&&!j.published));
     // Clear the previous adapter context before the shared form renders its controls.
-    source=null;activeJob=null;
+    source=null;activeJob=null;selectedConclusions=['合格','失误'];
     window.DPR_TASK_FILTER_FIELDS['采集结论']={type:'single',options:['成功','失败']};
     for(const config of Object.values(window.DPR_TASK_FILTER_FIELDS))config._collectionHidden=false;
     originalOpen(isLinked&&mode==='edit'&&!jobs.find(j=>j.id===trigger.dataset.taskId)?.published?'new':mode,trigger);
@@ -246,7 +252,9 @@
             (percentages[stage]||={})[node]=value;
           }
         }
-        saving=true;button.disabled=true;button.textContent='正在保存…';
+        saving=true;button.disabled=true;
+        if(!await window.dprConfirmTaskFilters(activeJob.stages,activeJob.filters))return;
+        button.textContent='正在保存…';
         await api('/tasks/'+activeJob.id,'PATCH',{revision:activeJob.revision,priority:Number(document.getElementById('processingTaskPriority').value),expected_value:document.getElementById('processingTaskExpectedValue').value,node_percentages:percentages});
         originalClose();source=null;activeJob=null;await loadJobs();window.toast('已保存，处理比例对新流入的数据生效');return;
       }
@@ -260,16 +268,58 @@
       sourceIds=splitIds(sourceFilter[2]);
       if(params.has('collection')&&(sourceIds.length!==1||sourceIds[0]!==params.get('collection')))throw Error('来源采集任务不可修改');
       if(!sourceIds.length||sourceIds.some(id=>!collectionTasks.some(t=>t.id===id&&t.project===source.project)))throw Error('采集来源必须属于同一项目');
+      if(stages['质检']&&stages['标注']&&!selectedConclusions.length)throw Error('请选择至少一种流入标注的质检结论');
       const name=document.getElementById('processingTaskName').value;
-      saving=true;button.disabled=true;button.textContent='正在创建…';
       const expected=window.dprExpectedTaskValidation();if(!expected.valid)throw Error(expected.message);
-      const body={name,source_ids:sourceIds,upstream_id:activeJob?.upstream_id||'',upstream_result:activeJob?.upstream_result||'合格',priority:Number(document.getElementById('processingTaskPriority').value),category:document.getElementById('processingTaskCategory').value,expected_mode:document.getElementById('processingTaskExpectedMode').value,expected_value:document.getElementById('processingTaskExpectedValue').value,filters:selectedFilters,stages,configs};
+      saving=true;button.disabled=true;
+      if(!await window.dprConfirmTaskFilters(stages,selectedFilters))return;
+      button.textContent=activeJob?'正在保存…':'正在创建…';
+      const body={name,source_ids:sourceIds,upstream_id:activeJob?.upstream_id||'',upstream_result:activeJob?.upstream_result||'合格',priority:Number(document.getElementById('processingTaskPriority').value),category:document.getElementById('processingTaskCategory').value,expected_mode:document.getElementById('processingTaskExpectedMode').value,expected_value:document.getElementById('processingTaskExpectedValue').value,filters:selectedFilters,stages,configs,annotation_conclusions:stages['质检']&&stages['标注']?selectedConclusions:[]};
       if(activeJob)body.revision=activeJob.revision;
       const result=await api('/tasks'+(activeJob?'/'+activeJob.id:''),activeJob?'PATCH':'POST',body,{'Idempotency-Key':requestKey});
       window.location.assign(BASE+'/'+encodeURIComponent(source.id)+'?processing_created='+result.task.id+'#processing');
     }catch(error){showError(error.message);}
     finally{saving=false;button.disabled=false;button.textContent=activeJob?'保存修改':'创建任务';}
   };
+  function renderHandoff(){
+    const holder=document.getElementById('processingTaskFlowChoices');holder.querySelector('.dc-quality-handoff')?.remove();
+    if(!window.DPR_ENABLED_FLOW_STAGES['质检']||!window.DPR_ENABLED_FLOW_STAGES['标注'])return;
+    const disabled=drawer.dataset.mode==='detail'||drawer.dataset.mode==='edit';
+    holder.querySelector('.dpr-flow-config-card').insertAdjacentHTML('afterend',`<section class="dc-quality-handoff"><span class="dc-handoff-arrow" aria-hidden="true">↓</span><div><b>数据流入</b><div class="dc-handoff-options"><span>质检结论：</span>${[['合格','合格'],['失误','操作失误'],['不合格','不合格']].map(([value,label])=>`<label><input type="checkbox" data-handoff-result value="${value}" ${selectedConclusions.includes(value)?'checked':''} ${disabled?'disabled':''}>${label}</label>`).join('')}</div></div></section>`);
+  }
+  function resultVersions(){
+    const project=document.getElementById('processingTaskProject').value;
+    return jobs.filter(j=>j.published&&j.id!==activeJob?.id&&j.stage_progress.some(p=>(p.stage==='标注'||p.stage==='质检')&&p.done>0)&&(source?j.project===source.project&&j.source_ids.some(id=>sourceIds.includes(id)):j.project===project||window.DPR_COLLECTION_PROJECTS?.some(p=>p.id===j.project&&p.name===project)));
+  }
+  function renderResultInheritance(){
+    if(window.DPR_ACTIVE_ASSIGNMENT_STAGE!=='标注')return;
+    const disabled=drawer.dataset.mode==='detail'||!!activeJob?.published;
+    drawer.querySelectorAll('#processingTaskAssignments .dpr-flow-node-card').forEach(card=>{
+      if(card.dataset.node!=='供应商抽验'||card.querySelector('.dc-result-inheritance'))return;
+      const options=resultVersions();
+      card.querySelector('.dpr-node-processor-module').insertAdjacentHTML('beforebegin',`<section class="dpr-node-config-module dc-result-inheritance"><div class="dpr-node-config-module-head"><b>继承规则</b><span class="dc-inheritance-description">继承切分和语义标注成果</span></div><div class="dc-inheritance-fields"><label><span>是否继承</span><select data-result-inherit ${disabled?'disabled':''}><option value="false">否</option><option value="true">是</option></select></label><label data-inheritance-mode hidden><span>继承模式</span><select data-result-mode ${disabled?'disabled':''}><option value="rule">基于处理规则继承</option><option value="task_rule">基于处理任务继承</option></select></label><label data-inheritance-task hidden><span>处理任务 ID</span><input data-result-task placeholder="输入处理任务 ID" ${disabled?'disabled':''}></label><label data-inheritance-rule hidden><span>处理规则</span><select data-result-version ${disabled?'disabled':''}><option value="any">任意规则</option><option value="切分语义标注规则V1.0">切分语义标注规则V1.0</option></select></label></div><p class="dc-inheritance-base" data-inheritance-base>将只取基础数据进行处理</p></section>`);
+    });
+  }
+  function syncInheritance(card){const box=card.querySelector('.dc-result-inheritance');if(!box)return;const enabled=box.querySelector('[data-result-inherit]').value==='true';const mode=box.querySelector('[data-result-mode]').value;box.querySelector('[data-inheritance-mode]').hidden=!enabled;box.querySelector('[data-inheritance-task]').hidden=!enabled||mode!=='task_rule';box.querySelector('[data-inheritance-rule]').hidden=!enabled||mode!=='rule';box.querySelector('[data-inheritance-base]').hidden=enabled;}
+
+  const renderNodes=window.dprRenderNodeAssignments;
+  window.dprRenderNodeAssignments=function(...args){const result=renderNodes.apply(this,args);renderResultInheritance();return result;};
+  const renderChoices=window.dprRenderFlowChoices;
+  window.dprRenderFlowChoices=function(...args){const result=renderChoices.apply(this,args);renderHandoff();return result;};
+  drawer.addEventListener('change',event=>{
+    const el=event.target;
+    if(el.matches('[data-handoff-result]')){
+      if(el.checked&&el.value==='不合格'){
+        el.checked=false;
+        let confirm=document.getElementById('dc-handoff-confirm');
+        if(!confirm){confirm=document.createElement('dialog');confirm.id='dc-handoff-confirm';confirm.innerHTML='<h3>允许不合格数据流入标注？</h3><p>质检不合格的数据可能存在质量问题，确认继续流入标注吗？</p><footer><button type="button" data-handoff-cancel>取消</button><button type="button" data-handoff-confirm>确认流入</button></footer>';document.body.append(confirm);confirm.querySelector('[data-handoff-cancel]').onclick=()=>confirm.close();confirm.querySelector('[data-handoff-confirm]').onclick=()=>{const input=drawer.querySelector('[data-handoff-result][value="不合格"]');if(input){input.checked=true;selectedConclusions=[...drawer.querySelectorAll('[data-handoff-result]:checked')].map(e=>e.value);}confirm.close();};}
+        confirm.showModal();
+      }
+      selectedConclusions=[...drawer.querySelectorAll('[data-handoff-result]:checked')].map(input=>input.value);
+    }
+    if(el.matches('[data-result-task]')&&source)rememberNodes();
+    if(el.matches('[data-result-inherit],[data-result-mode]')){syncInheritance(el.closest('.dpr-flow-node-card'));if(source)rememberNodes();}
+  });
   async function runAction(job,action){
     const labels={publish:`发布后开始按筛选条件处理数据。`,pause:'停止接收新数据，历史数据与处理结果保留。',resume:`重新开启后，符合条件的数据自动进入处理。采集状态不变。`};
     const dialog=document.getElementById('dc-processing-confirm');

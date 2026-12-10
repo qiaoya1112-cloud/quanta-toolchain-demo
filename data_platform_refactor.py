@@ -34,7 +34,7 @@ from instruction_collection_demo import (
 PAGE_SPECS = {
     "post_training_collection": {
         "path": "/data/post-training-collection",
-        "title": "数据采集",
+        "title": "采集任务",
         "subtitle": "管理 UDAS、机器人遥操与 DAGGER 采集任务",
         "icon": "&#9776;",
         "nav_badge": "S028",
@@ -3661,11 +3661,12 @@ def render_processing_tasks():
       '采集类型': {{type:'multi', options:['Normal', 'DAgger']}},
       '采集员': {{type:'people', options:['刘素粉', '王一帆', '陈晨', 'Wei Zhang', 'Lance Li', '包媛桐']}},
       '采集时间': {{type:'datetime_range'}},
+      '采集结论': {{type:'single', options:['成功', '失败']}},
       '数据 ID': {{type:'text', placeholder:'多个数据 ID 请用英文逗号隔开'}},
       '是否完成质检': {{type:'single', options:['是', '否'], ruleStage:'质检'}},
       '质检结果': {{type:'multi', options:['合格', '不合格', '失误'], ruleStage:'质检'}},
       '是否完成采集自检': {{type:'single', options:['是', '否'], ruleStage:'自检', anyRuleOnly:true}},
-      '采集自检结果': {{type:'single', options:['合格', '不合格'], ruleStage:'自检', anyRuleOnly:true}},
+      '采集自检结果': {{type:'multi', options:['合格', '不合格', '无需自检'], ruleStage:'自检', anyRuleOnly:true}},
       '是否完成标注': {{type:'single', options:['是', '否'], ruleStage:'标注'}}
     }};
     var DPR_TASK_FILTER_OPERATORS = ['等于', '不等于', '包含', '不包含', '为空', '不为空'];
@@ -3849,7 +3850,7 @@ def render_processing_tasks():
     dprRestoreProcessingCloseStates();
     dprRestoreProcessingPublishStates();
     function dprTaskFilterFieldName(field) {{
-      return {{'是否质检':'是否完成质检', '是否标注':'是否完成标注', '质检结论':'质检结果', '是否完成自检':'是否完成采集自检', '自检结果':'采集自检结果'}}[field] || field;
+      return {{'是否质检':'是否完成质检', '是否标注':'是否完成标注', '质检结论':'质检结果', '是否完成自检':'是否完成采集自检', '自检结果':'采集自检结果', '采集自检':'采集自检结果'}}[field] || field;
     }}
     function dprTaskFilterScopeControl(field, scope) {{
       var stage = (DPR_TASK_FILTER_FIELDS[field] || {{}}).ruleStage;
@@ -3918,14 +3919,15 @@ def render_processing_tasks():
         return '<option' + (item === value ? ' selected' : '') + '>' + dprProcessingEscape(item) + '</option>';
       }}).join('') + '</select>';
     }}
+    function dprFilterOptionLabel(value) {{ return value === '失误' ? '操作失误' : value; }}
     function dprTaskFilterMultiControl(options, values) {{
-      var label = values.length ? values.join('、') : '请选择选项';
-      return '<details class="dpr-filter-multi"><summary class="dpr-task-filter-value">' + dprProcessingEscape(label) + '</summary><div>' + options.map(function(item) {{ return '<label><input type="checkbox" value="' + dprProcessingEscape(item) + '"' + (values.indexOf(item) >= 0 ? ' checked' : '') + ' onchange="dprUpdateFilterMulti(this)">' + dprProcessingEscape(item) + '</label>'; }}).join('') + '</div></details>';
+      var label = values.length ? values.map(dprFilterOptionLabel).join('、') : '请选择选项';
+      return '<details class="dpr-filter-multi"><summary class="dpr-task-filter-value">' + dprProcessingEscape(label) + '</summary><div>' + options.map(function(item) {{ return '<label><input type="checkbox" value="' + dprProcessingEscape(item) + '"' + (values.indexOf(item) >= 0 ? ' checked' : '') + ' onchange="dprUpdateFilterMulti(this)">' + dprProcessingEscape(dprFilterOptionLabel(item)) + '</label>'; }}).join('') + '</div></details>';
     }}
     function dprUpdateFilterMulti(input) {{
       var box = input.closest('.dpr-filter-multi');
       var values = Array.from(box.querySelectorAll('input:checked')).map(function(item) {{ return item.value; }});
-      box.querySelector('summary').textContent = values.length ? values.join('、') : '请选择选项';
+      box.querySelector('summary').textContent = values.length ? values.map(dprFilterOptionLabel).join('、') : '请选择选项';
     }}
     function dprTaskFilterPeopleChips(values) {{ return values.map(function(name) {{ return '<span>' + dprProcessingEscape(name) + '<button type="button" aria-label="移除" onclick="dprRemoveFilterPerson(this)">&times;</button></span>'; }}).join(''); }}
     function dprFocusFilterPeople(input) {{ input.value = ''; }}
@@ -4398,7 +4400,7 @@ def render_processing_tasks():
             '<div class="dpr-flow-assignment-rows">' + dprAssignmentRow(config.type, '', configDisabled, typeLocked) + '</div>' +
             '<button type="button" class="dpr-flow-add-assignment" onclick="dprAddFlowAssignment(this)"' + (configDisabled || isEdit ? ' disabled' : '') + '>+ 添加处理人</button>';
         return '<section class="dpr-flow-node-card' + (inherited ? ' dpr-flow-node-card-inherited' : '') + '" data-node="' + dprProcessingEscape(node) + '"' + (inherited ? ' data-assignment-mode="inherit"' : '') + '>' +
-          '<div class="dpr-flow-node-card-head"><div><b>' + dprProcessingEscape(node) + '</b><span>人工任务节点</span></div></div>' +
+          '<div class="dpr-flow-node-card-head"><div><b>' + dprProcessingEscape(node) + '</b><span>人工任务节点</span><span>' + (flow.stage === '质检' ? '批量处理' : '单条处理') + '</span></div></div>' +
           '<div class="dpr-node-config-modules">' +
             '<div class="dpr-node-config-row">' +
               '<section class="dpr-node-config-module dpr-node-percent-module"><div class="dpr-node-config-module-head"><b>处理比例</b>' + (isExisting && taskPercentEditable ? '<div class="dpr-node-percent-actions"><button type="button" class="dpr-node-percent-edit" onclick="dprEditNodePercentage(this)">编辑</button><button type="button" class="dpr-node-percent-save" onclick="dprSaveNodePercentage(this)" hidden>保存</button><button type="button" class="dpr-node-percent-cancel" onclick="dprCancelNodePercentage(this)" hidden>取消</button></div>' : '<span>' + (ruleConfig.allow_task_percent === false ? '流程固定比例' : (!isExisting && taskPercentEditable ? '支持任务自定义' : '')) + '</span>') + '</div><label class="dpr-node-percent-field"><input class="dpr-node-percent-input" type="number" min="0" max="100" step="1" value="' + dprProcessingEscape(String(dprNodePercentage(flow.name, node))) + '" oninput="dprUpdateNodePercentage(this)"' + (isExisting || ruleConfig.allow_task_percent === false ? ' disabled' : '') + '><span>%</span></label><span class="dpr-node-percent-error" role="alert"></span></section>' +
@@ -4700,7 +4702,50 @@ def render_processing_tasks():
       document.getElementById('drawerProcessingTaskForm').setAttribute('aria-hidden', 'true');
       document.body.classList.remove('dpr-processing-task-page-open');
     }}
-    function dprSubmitProcessingTask() {{
+    function dprConfirmTaskFilters(stages, filters) {{
+      var checks = stages['质检'] ? [
+        ['采集结论', ['成功']],
+        ['采集自检结果', ['合格', '无需自检']]
+      ] : stages['标注'] ? [['质检结果', ['合格', '失误']]] : [];
+      var warnings = [];
+      checks.forEach(function([field, allowed]) {{
+        var rows = filters.filter(row => dprTaskFilterFieldName(row[0]) === field);
+        var invalid = rows.filter(function(row) {{
+          var values = String(row[2] || '').split(/[,，、]/).map(value => value.trim()).filter(Boolean);
+          return row[1] !== '等于' || !values.length || values.some(value => !allowed.includes(value));
+        }});
+        if (rows.length && !invalid.length) return;
+        var current = rows.length ? '当前为' + invalid.map(row => '「' +
+          (row[1] === '等于' ? '' : row[1] + ' ') +
+          (String(row[2] || '').split(/[,，、]/).filter(Boolean).map(dprFilterOptionLabel).join('、') || '全部') + '」').join('、') : '筛选项缺失';
+        warnings.push(field + current + '，建议选择' + allowed.map(value => '「' + dprFilterOptionLabel(value) + '」').join('或') +
+          (allowed.length > 1 ? '，也可同时选择两项。' : '。'));
+      }});
+      if (!warnings.length) return Promise.resolve(true);
+      var dialog = document.createElement('dialog');
+      dialog.setAttribute('aria-labelledby', 'dpr-task-filter-check-title');
+      dialog.style.cssText = 'width:min(480px,calc(100% - 32px));margin:auto;border:1px solid #d5e0e5;border-radius:12px;padding:24px;color:#213744;background:#fff';
+      dialog.innerHTML = '<h2 id="dpr-task-filter-check-title">筛选条件校验</h2>' +
+        '<p>当前筛选条件可能使不符合要求的数据流入任务。</p><ul></ul>' +
+        '<form method="dialog" style="display:flex;justify-content:flex-end;gap:8px;margin-top:24px">' +
+        '<button class="btn" value="adjust" autofocus>返回调整</button><button class="btn btn-primary" value="confirm">确认</button></form>';
+      warnings.forEach(function(message) {{
+        var item = document.createElement('li');
+        item.textContent = message;
+        dialog.querySelector('ul').append(item);
+      }});
+      document.body.append(dialog);
+      return new Promise(function(resolve) {{
+        dialog.addEventListener('close', function() {{
+          var confirmed = dialog.returnValue === 'confirm';
+          dialog.remove();
+          if (!confirmed) dprSwitchProcessingTaskPane(document.querySelector('#drawerProcessingTaskForm [data-task-pane="filter"]'));
+          resolve(confirmed);
+        }}, {{once:true}});
+        dialog.showModal();
+      }});
+    }}
+    async function dprSubmitProcessingTask() {{
       var drawer = document.getElementById('drawerProcessingTaskForm');
       var mode = drawer.dataset.mode;
       if (drawer.querySelector('[data-percent-editing="true"]')) {{
@@ -4715,8 +4760,8 @@ def render_processing_tasks():
         toast(expectedValidation.message);
         return;
       }}
-      if (mode === 'new' && !DPR_ENABLED_FLOW_STAGES['质检']) {{
-        toast('请先开启并配置质检流程');
+      if (mode === 'new' && !Object.values(DPR_ENABLED_FLOW_STAGES).some(Boolean)) {{
+        toast('请至少开启并配置一个业务环节');
         return;
       }}
       if (mode === 'new' && !dprProcessingAssignmentsValid()) {{
@@ -4733,6 +4778,16 @@ def render_processing_tasks():
           toast('原有的采集任务 ID 和数据 ID 不能删除，只能追加新值。请恢复已删除的值后再保存。');
           return;
         }}
+      }}
+      var submit = document.getElementById('processingTaskDrawerSubmit');
+      if (submit.disabled) return;
+      submit.disabled = true;
+      try {{
+        if (!await dprConfirmTaskFilters(DPR_ENABLED_FLOW_STAGES, dprCurrentTaskFilters())) return;
+      }} finally {{
+        submit.disabled = false;
+      }}
+      if (mode === 'edit') {{
         var percentages = dprReadNodePercentages();
         percentages[drawer.dataset.taskId] = DPR_NODE_PERCENTAGES;
         try {{ localStorage.setItem(DPR_NODE_PERCENT_STORAGE, JSON.stringify(percentages)); }} catch (error) {{}}
@@ -9382,9 +9437,9 @@ def render_personnel_management():
 
 def render_permission_management():
     role_rows = [
-        ["ROLE-DATA-ADMIN", "<b>数据管理员</b>", "12 人", "数据平台全部菜单", "2026-07-21", '<a href="#">编辑</a>'],
-        ["ROLE-OPERATOR", "<b>生产执行人员</b>", "46 人", "任务、工作台", "2026-07-18", '<a href="#">编辑</a>'],
-        ["ROLE-VENDOR", "<b>供应商人员</b>", "40 人", "已授权任务与数据", "2026-07-16", '<a href="#">编辑</a>'],
+        ["ROLE-DATA-ADMIN", "<b>数据管理员</b>", "管理员", "12 人", "数据平台全部菜单", "2026-07-21", '<a href="#">编辑</a>'],
+        ["ROLE-OPERATOR", "<b>生产执行人员</b>", "管理员", "46 人", "任务、工作台", "2026-07-18", '<a href="#">编辑</a>'],
+        ["ROLE-VENDOR", "<b>供应商人员</b>", "供应商", "40 人", "已授权任务与数据", "2026-07-16", '<a href="#">编辑</a>'],
     ]
     resource_rows = [
         ["RES-PROJECT", "项目", "PRJ-*", "查看 · 编辑 · 管理成员"],
@@ -9402,7 +9457,7 @@ def render_permission_management():
     role_section = (
         '<div class="dpr-tab-list-actions"><a class="btn btn-primary" href="#" '
         'onclick="toast(\'Demo: 新增角色\');return false;">新增角色</a></div>'
-        + _table(["角色 ID", "角色名称", "成员", "数据范围", "更新时间", "操作"], role_rows)
+        + _table(["角色 ID", "角色名称", "角色类型", "成员", "数据范围", "更新时间", "操作"], role_rows)
     )
     resource_section = _table(
         ["资源类型", "资源名称", "资源标识", "可授权动作"], resource_rows

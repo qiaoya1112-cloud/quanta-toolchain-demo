@@ -41,3 +41,8 @@ instance/post-training-collection.sqlite3*
 instance/collection-server.*.log
 instance/collection-browser-artifacts/
 instance/collection-browser-*.sqlite3*
+
+# S028 local prototype data
+instance/s028.sqlite3*
+
+instance/s028-media/

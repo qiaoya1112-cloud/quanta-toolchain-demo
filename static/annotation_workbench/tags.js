@@ -105,7 +105,81 @@ window.AnnotationTagWorkspace = class {
     this.editor.querySelector('[data-tag-down]').addEventListener('click',()=>this.navigateTrack(1));
     this.editor.querySelector('[data-tag-previous]').addEventListener('click',()=>this.navigate(-1));
     this.editor.querySelector('[data-tag-next]').addEventListener('click',()=>this.navigate(1));
-    this.editor.querySelector('#tag-error').addEventListener('change',()=>{this.dirty=true;this.updateRange();});
+    const errorSelect = this.editor.querySelector('#tag-error');
+    const errorTrigger = document.createElement('button');
+    errorTrigger.type = 'button';
+    errorTrigger.id = 'tag-error-trigger';
+    this.editor.querySelector('label[for="tag-error"]').htmlFor = errorTrigger.id;
+    errorTrigger.className = 'input-like tag-error-trigger';
+    errorTrigger.setAttribute('aria-haspopup', 'listbox');
+    errorTrigger.setAttribute('aria-expanded', 'false');
+    errorSelect.hidden = true;
+    errorSelect.before(errorTrigger);
+    const errorMenu = document.createElement('div');
+    errorMenu.className = 'error-popover';
+    errorMenu.hidden = true;
+    const errorOptions = document.createElement('div');
+    errorOptions.className = 'error-options';
+    errorOptions.setAttribute('role', 'listbox');
+    errorOptions.setAttribute('aria-label', '错误原因');
+    for (const option of errorSelect.options) {
+      const button = document.createElement('button');
+      button.type = 'button';
+      button.className = 'error-option';
+      button.dataset.errorValue = option.value;
+      button.setAttribute('role', 'option');
+      button.textContent = option.value ? option.text : '清除错误原因';
+      errorOptions.append(button);
+    }
+    errorMenu.append(errorOptions);
+    errorTrigger.after(errorMenu);
+    const positionErrorMenu = () => {
+      if (errorMenu.hidden) return;
+      const bounds = errorTrigger.getBoundingClientRect();
+      errorMenu.style.width = `${bounds.width}px`;
+      errorMenu.style.left = `${bounds.left}px`;
+      errorMenu.style.top = `${Math.max(12, bounds.top - errorMenu.offsetHeight - 8)}px`;
+    };
+    const errorSearch = window.workbenchOptionSearch.attach(errorMenu, {
+      options: '[data-error-value]', onFilter: positionErrorMenu,
+    });
+    const setErrorOpen = open => {
+      errorMenu.hidden = !open;
+      errorTrigger.setAttribute('aria-expanded', String(open));
+      if (open) {
+        errorSearch.update();
+        errorSearch.focus();
+      }
+    };
+    this.syncErrorTrigger = () => {
+      errorTrigger.textContent = errorSelect.selectedOptions[0]?.text || '请选择错误原因';
+      for (const button of errorOptions.children) {
+        const selected = button.dataset.errorValue === errorSelect.value;
+        button.classList.toggle('is-selected', selected);
+        button.setAttribute('aria-selected', String(selected));
+      }
+    };
+    this.syncErrorTrigger();
+    errorTrigger.addEventListener('click', () => setErrorOpen(errorMenu.hidden));
+    errorMenu.addEventListener('click', event => {
+      const option = event.target.closest('[data-error-value]');
+      if (!option) return;
+      errorSelect.value = option.dataset.errorValue;
+      this.syncErrorTrigger();
+      setErrorOpen(false);
+      errorTrigger.focus();
+      this.dirty = true;
+      this.updateRange();
+    });
+    document.addEventListener('pointerdown', event => {
+      if (!errorTrigger.contains(event.target) && !errorMenu.contains(event.target)) setErrorOpen(false);
+    });
+    errorMenu.addEventListener('keydown', event => {
+      if (event.key !== 'Escape') return;
+      setErrorOpen(false);
+      errorTrigger.focus();
+    });
+    window.addEventListener('resize', positionErrorMenu);
     this.editor.querySelector('[data-tag-delete-track]').addEventListener('click',()=>this.remove(true));
     this.editor.querySelector('[data-tag-delete]').addEventListener('click', () => this.remove());
     this.editor.querySelector('[data-tag-undo]').addEventListener('click', () => this.undo());
@@ -271,6 +345,7 @@ window.AnnotationTagWorkspace = class {
     this.editor.querySelector('[data-tag-up]').disabled=trackIndex<=0;
     this.editor.querySelector('[data-tag-down]').disabled=trackIndex<0 || trackIndex>=usedLabels.length-1;
     this.editor.querySelector('#tag-error').value=item?.error || '';
+    this.syncErrorTrigger();
     this.editor.querySelector('[data-tag-delete]').disabled = !item;
     this.editor.querySelector('[data-tag-delete-track]').disabled = !item;
     this.updateRange();
@@ -408,15 +483,15 @@ window.AnnotationTagWorkspace = class {
     const build=(nodes,parent)=>nodes.forEach(node=>{
       if(!node.leaf){
         const branch=document.createElement('details'); branch.className='tag-list-branch';branch.dataset.tagBranch=node.id;branch.open=Boolean(this.searchQuery) || this.expanded.has(node.id);
-        const summary=document.createElement('summary');summary.textContent=node.name;summary.setAttribute('role','treeitem');summary.setAttribute('aria-level',node.depth);summary.setAttribute('aria-expanded',String(branch.open));
-        branch.addEventListener('toggle',()=>{if(!branch.isConnected)return;branch.open?this.expanded.add(node.id):this.expanded.delete(node.id);summary.setAttribute('aria-expanded',String(branch.open));});
+        const summary=document.createElement('summary');window.workbenchOptionSearch.highlight(summary,node.name,this.searchQuery);summary.setAttribute('role','treeitem');summary.setAttribute('aria-level',node.depth);summary.setAttribute('aria-expanded',String(branch.open));
+        branch.addEventListener('toggle',()=>{if(!branch.isConnected)return;if(!this.searchQuery)branch.open?this.expanded.add(node.id):this.expanded.delete(node.id);summary.setAttribute('aria-expanded',String(branch.open));});
         const children=document.createElement('div');children.setAttribute('role','group');build(node.children,children);branch.append(summary,children);parent.append(branch);return;
       }
       const label=node.id,items=this.labelItems(label);
       const group=document.createElement('section');group.className='tag-record-group';group.dataset.tagLabel=label;
       group.setAttribute('role','treeitem');group.setAttribute('aria-level',node.depth);group.setAttribute('aria-label',node.path);
       const header=document.createElement('header');header.className='tag-group-header';
-      const title=document.createElement('span');title.className='tag-record-title';title.textContent=node.name;title.title=node.path;title.style.setProperty('--tag-color',this.color(label));
+      const title=document.createElement('span');title.className='tag-record-title';window.workbenchOptionSearch.highlight(title,node.name,this.searchQuery);title.title=node.path;title.style.setProperty('--tag-color',this.color(label));
       header.append(title);
       if(!items.length){
         const add=document.createElement('button');add.type='button';add.className='tag-text-button';add.dataset.tagAddLabel=label;add.textContent='+添加轨道';add.setAttribute('aria-label',`为${node.name}添加轨道`);

@@ -146,6 +146,11 @@ def filter_processing_results(conn, job, rows):
                 _, name, version = json.loads(scope[0])
                 results = [r for r in results if name + ' ' + version in r['rules']]
             actual = ('是' if results else '否') if field.startswith('是否') else (max(results, key=lambda r: r['stamp'])['conclusion'] if results else '')
+            if field == '采集自检结果':
+                if task.get('self_check') is False:
+                    actual = '无需自检'
+                else:
+                    actual = record.get('self_check_result') or actual
             match = (not actual if operator == '为空' else bool(actual) if operator == '不为空' else
                      any(v in actual for v in tokens(value)) if operator in ('包含', '不包含') else actual in tokens(value))
             if operator in ('不等于', '不包含'):
@@ -158,8 +163,45 @@ def filter_processing_results(conn, job, rows):
     return selected
 
 
+def annotation_allowed(job, member):
+    conclusions = job.get('annotation_conclusions', [])
+    if not conclusions:
+        return True
+    from collection_processing_scope import stage_finished, quality_result
+    return stage_finished(member, '质检') and quality_result(member) in conclusions
+
+
 def admit(conn, job, task_id=None):
     existing = {(r['task_id'], r['id']) for r in job['records']}
+    inherited = {}
+    from collection_processing_scope import stage_finished
+    for node, config in job.get('configs', {}).get('标注', {}).items():
+        inheritance = config.get('result_inheritance', {})
+        if not inheritance.get('enabled'):
+            continue
+        version = inheritance['version']
+        previous_jobs = [j for j in all_jobs(conn) if j.get('published') and j.get('project') == job.get('project') and ('标注' in j.get('stages', {}) or '质检' in j.get('stages', {})) and (inheritance.get('mode', 'rule') != 'task_rule' or j['id'] == inheritance.get('task_id'))]
+        if version not in ('any', '切分语义标注规则V1.0'):
+            previous_jobs = [j for j in previous_jobs if j['id'] + ':' + str(j['revision']) == version]
+        previous_jobs.sort(key=lambda j: (j.get('updated_at', ''), j['id']))
+        for previous in previous_jobs:
+            for member in previous['records']:
+                for result_stage in ('质检', '标注'):
+                    if result_stage not in previous['stages'] or not stage_finished(member, result_stage):
+                        continue
+                    result = member.get('results', {}).get(result_stage, {})
+                    if version == '切分语义标注规则V1.0':
+                        rules = [result.get('rule', '')] + [c.get('rule', '') for c in previous.get('configs', {}).get(result_stage, {}).values()]
+                        normalized = [str(rule).replace(' ', '').replace('·', '').lower() for rule in rules]
+                        if not any('切分语义标注规则' in rule and ('v1.0' in rule or 'v1' in rule) for rule in normalized):
+                            continue
+                    key = (node, member['task_id'], member['id'])
+                    entry = inherited.setdefault(key, dict(version=version, source_job_id=previous['id'], result={}, results={}, skip_automatic_processing=[]))
+                    entry['source_job_id'] = previous['id']
+                    entry['results'][result_stage] = copy.deepcopy(result)
+                    entry['result'] = copy.deepcopy(result)
+                    if result_stage not in entry['skip_automatic_processing']:
+                        entry['skip_automatic_processing'].append(result_stage)
     for task, record in candidates(conn, job):
         if task_id and task['id'] != task_id:
             continue
@@ -168,6 +210,7 @@ def admit(conn, job, task_id=None):
             job['records'].append({'id': record['id'], 'task_id': task['id'],
                                    'admitted_at': collection.now(),
                                    'stages': {stage: 'pending' for stage in job['stages']},
+                                   'node_inputs': {node: copy.deepcopy(value) for (node, source, rid), value in inherited.items() if source == task['id'] and rid == record['id']},
                                    'rule_snapshots': rule_snapshots(job),
                                    # The allocation is a boundary snapshot. Editing the
                                    # task later must never move an already admitted record.
@@ -217,6 +260,17 @@ def public_job(conn, job, task_id=None, record_id=None):
     result.pop('request_key', None)
     from collection_processing_scope import enrich_job
     enrich_job(result, job, selected)
+    if task_id and not record_id:
+        from collection_processing_scope import progress, quality_result
+        result['scope_records'] = []
+        for member in selected:
+            rows, _ = progress(job, [member])
+            result['scope_records'].append(dict(
+                id=member['id'], task_id=member['task_id'],
+                stages={row['stage']: ('completed' if row['done'] else
+                                       'processing' if row['in_progress'] else 'pending')
+                        for row in rows},
+                quality=quality_result(member)))
     if task_id and record_id and len(selected) == 1:
         from collection_processing_scope import recording_stage_details
         result['record_stages'] = recording_stage_details(job, selected[0])
@@ -288,7 +342,10 @@ def validate(conn, body, flows, allow_historical=False):
                 return None, '请选择处理信息的规则范围'
             if operator not in ('为空', '不为空') and field.startswith('是否') and value not in ('是', '否'):
                 return None, '请选择是或否'
-            if operator not in ('为空', '不为空') and field.endswith('结果') and (not tokens(value) or set(tokens(value)) - {'合格', '不合格', '失误'}):
+            allowed_results = {'合格', '不合格', '失误'}
+            if field == '采集自检结果':
+                allowed_results.add('无需自检')
+            if operator not in ('为空', '不为空') and field.endswith('结果') and (not tokens(value) or set(tokens(value)) - allowed_results):
                 return None, '请选择有效的处理结果'
             if scope[0] != 'any':
                 try:
@@ -315,6 +372,12 @@ def validate(conn, body, flows, allow_historical=False):
     stages = body.get('stages')
     if not isinstance(stages, dict) or not stages or set(stages) - {'质检', '标注'}:
         return None, '请至少配置一个业务环节'
+    conclusions = body.get('annotation_conclusions', ['合格', '失误'] if set(stages) == {'质检', '标注'} else [])
+    if (not isinstance(conclusions, list) or any(not isinstance(v, str) for v in conclusions)
+            or len(conclusions) != len(set(conclusions)) or set(conclusions) - {'合格', '不合格', '失误'}
+            or conclusions and set(stages) != {'质检', '标注'}
+            or 'annotation_conclusions' in body and set(stages) == {'质检', '标注'} and not conclusions):
+        return None, '请选择有效的质检流转结论'
     configs = body.get('configs')
     if not isinstance(configs, dict):
         return None, '请配置业务环节的处理人和规则'
@@ -356,6 +419,26 @@ def validate(conn, body, flows, allow_historical=False):
                 assignments = config.get('assignments')
                 if not isinstance(assignments, list) or not assignments or any(not isinstance(a, dict) or a.get('type') not in ('supplier', 'user_group') or not isinstance(a.get('target'), str) or not a['target'].strip() for a in assignments):
                     return None, '请为人工节点配置处理人'
+            inheritance = config.get('result_inheritance', {'enabled': False, 'version': ''})
+            if (not isinstance(inheritance, dict) or type(inheritance.get('enabled')) is not bool
+                    or not isinstance(inheritance.get('version', ''), str)
+                    or stage != '标注' and inheritance.get('enabled')):
+                return None, '成果继承配置无效'
+            if inheritance.get('enabled'):
+                mode = inheritance.get('mode', 'rule')
+                if mode not in ('rule', 'task_rule') or ('mode' in inheritance and node != '供应商抽验'):
+                    return None, '继承方式或节点无效'
+                if mode == 'task_rule':
+                    source_job = next((j for j in all_jobs(conn) if j['id'] == inheritance.get('task_id')), None)
+                    if not source_job or not source_job['published'] or source_job['project'] != tasks[0]['project'] or not set(source_job['source_ids']).intersection(source_ids):
+                        return None, '请选择当前采集来源可用的处理任务'
+                version = inheritance.get('version', '')
+                previous = next((j for j in all_jobs(conn) if j['id'] + ':' + str(j['revision']) == version), None)
+                from collection_processing_scope import stage_finished
+                if version not in ('any', '切分语义标注规则V1.0') and (not previous or not previous['published'] or '标注' not in previous['stages']
+                        or previous['project'] != tasks[0]['project']
+                        or not any(m['task_id'] in source_ids and stage_finished(m, '标注') for m in previous['records'])):
+                    return None, '请选择当前采集来源可用的标注成果版本'
             percent = config.get('percent', 100)
             if type(percent) is not int or not 0 <= percent <= 100:
                 return None, '处理比例请输入 0～100 的整数'
@@ -390,7 +473,7 @@ def validate(conn, body, flows, allow_historical=False):
             return None, '不能依赖当前处理任务'
     return dict(name=name.strip(), source_ids=[t['id'] for t in tasks], project=tasks[0]['project'],
                 upstream_id=upstream_id, upstream_result=upstream_result,
-                filters=filters, stages=stages, configs=configs, priority=priority,
+                filters=filters, annotation_conclusions=conclusions, stages=stages, configs=configs, priority=priority,
                 stage_nodes={stage: list(next(f for f in flows if f['stage'] == stage and f['name'] == name).get('human_nodes') or [stage+'执行']) for stage, name in stages.items()},
                 category=category, expected_mode=expected_mode, expected_value=expected_value), None
 
@@ -452,6 +535,11 @@ def register_processing(app, flows):
         # Local demonstration of continuous intake. Production scheduling stays
         # in the processing service; users never have to confirm each batch.
         if request.method != 'GET' or not (request.path.startswith(collection.API) or request.path.startswith('/data/tasks/') or request.path == '/data/processing-tasks'):
+            return
+        # Continuous processing runs in the administrator context; a supplier
+        # viewing collections must not traverse other suppliers' source tasks.
+        from s028 import role
+        if role() == 'supplier':
             return
         with collection.database() as conn, conn:
             conn.execute('BEGIN IMMEDIATE')

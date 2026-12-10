@@ -34,6 +34,10 @@ def current_business_position(job, member):
     """One recording occupies one business stage and one business node."""
     ordered = [stage for stage in ('质检', '标注') if stage in job['stages']]
     for stage in ordered:
+        if stage == '标注':
+            from collection_processing import annotation_allowed
+            if not annotation_allowed(job, member):
+                return '', '-'
         if stage_finished(member, stage):
             continue
         position = stage_position(member, stage)
@@ -131,7 +135,10 @@ def recording_stage_details(job, member):
         finished = stage_finished(member, stage)
         position = stage_position(member, stage)
         node = position.get('node') or stage_nodes(job, stage)[0]
-        if finished:
+        from collection_processing import annotation_allowed
+        if stage == '标注' and upstream_finished and not annotation_allowed(job, member):
+            execution = '未命中流转结论'
+        elif finished:
             execution = '已完成'
         elif not upstream_finished:
             execution = '等待前序完成'

@@ -19,7 +19,7 @@ class CollectionTests(unittest.TestCase):
     def setUp(self):
         self.directory = tempfile.TemporaryDirectory(prefix="quanta-collection-")
         self.app = Flask(__name__)
-        self.app.config.update(TESTING=True, COLLECTION_DEMO_DB=str(Path(self.directory.name) / "tasks.sqlite3"))
+        self.app.config.update(TESTING=True, COLLECTION_DEMO_DB=str(Path(self.directory.name) / "tasks.sqlite3"), S028_DB=str(Path(self.directory.name) / "houses.sqlite3"))
         collection.register_collection(self.app, lambda title, content, **kwargs: content,
                                        [{"id": "project-a", "name": "演示项目"}],
                                        [{"id": "9001", "name": "可用模型", "status": "cached"},
@@ -31,7 +31,7 @@ class CollectionTests(unittest.TestCase):
         self.directory.cleanup()
 
     def payload(self, **kwargs):
-        body = dict(name="遥操采集测试", project="project-a", source="robot", mode="NORMAL",
+        body = dict(publish=True, name="遥操采集测试", project="project-a", source="robot", mode="NORMAL",
                     description="摆场后执行取放动作，归位后结束录制。", tags=[], spec_url="",
                     location="", checkpoint="", prompt_ids=[], generalization=[])
         body.update(kwargs)
@@ -45,6 +45,25 @@ class CollectionTests(unittest.TestCase):
         body["prompt_ids"] = [p["id"] for p in task["prompts"]]
         body.update(kwargs, revision=task["revision"])
         return self.client.patch(self.base + "/" + task["id"], json=body)
+
+    def test_supplier_self_check_is_scoped_and_persisted(self):
+        self.app.secret_key = 'test-key'
+        task = self.client.get(self.base).json['tasks'][0]
+        with self.app.app_context(), collection.database() as conn, conn:
+            task = collection.get_task(conn, task['id'])
+            task.update(supplier_id='01', self_check=True, publication_status='published')
+            task['records'] = [{'id':'SELF-001','upload':'uploaded','quality':'pending','seconds':10,'operator':'test','device':'test','recorded_at':'2026-10-01T00:00:00'}]
+            conn.execute('UPDATE collection_tasks SET payload=? WHERE id=?', (json.dumps(task, ensure_ascii=False), task['id']))
+        url = self.base+'/'+task['id']+'/recordings/SELF-001/self-check'
+        self.assertEqual(self.client.post(url, json={'result':'合格'}).status_code,403)
+        with self.client.session_transaction() as session:
+            session['s028_role']='supplier';session['s028_supplier']='03'
+        self.assertEqual(self.client.post(url, json={'result':'合格'}).status_code,403)
+        with self.client.session_transaction() as session:
+            session['s028_supplier']='01'
+        self.assertEqual(self.client.post(url, json={'result':'合格'}).status_code,200)
+        self.assertEqual(self.client.get(self.base+'/'+task['id']).json['task']['records'][0]['self_check_result'],'合格')
+        self.assertEqual(self.client.post(url, json={'result':'不合格'}).status_code,409)
 
     def test_normal_creation_discards_model_configuration(self):
         response = self.client.post(self.base, json=self.payload(checkpoint="9001", prompt_ids=[collection.PROMPTS[0]["id"]]))
@@ -81,7 +100,8 @@ class CollectionTests(unittest.TestCase):
                 r = self.client.post(self.base, json=self.payload(expected_hours=hours))
                 self.assertEqual(422, r.status_code)
                 self.assertIn('expected_hours', r.json['errors'])
-        self.assertEqual((6, None), (self.get('02601')['priority'], self.get('02601')['expected_hours']))
+        self.assertEqual(6, self.get('02601')['priority'])
+        self.assertEqual(0.5, self.get('02601')['expected_hours'])
 
     def test_spec_direct_link_deduplicates_and_is_selectable(self):
         url = 'https://example.feishu.cn/wiki/ExampleSpec'
@@ -332,12 +352,12 @@ class CollectionTests(unittest.TestCase):
         self.assertEqual(closed, self.get(task["id"]))
 
     def test_udas_has_no_robot_configuration(self):
-        response = self.client.post(self.base, json=self.payload(source="udas", mode="DAGGER", checkpoint="9001",
+        response = self.client.post(self.base, json=self.payload(source="udas", mode="自由采集", supplier_id="03", home_id="H004", checkpoint="9001",
                                     location="北京采集场", prompt_ids=[collection.PROMPTS[0]["id"]], generalization=[{"invalid": True}]))
         self.assertEqual(201, response.status_code)
         task = response.json["task"]
-        self.assertEqual(("", "", [], []), (task["mode"], task["checkpoint"], task["prompts"], task["generalization"]))
-        self.assertEqual("北京采集场", task["location"])
+        self.assertEqual(("自由采集", "", [], []), (task["mode"], task["checkpoint"], task["prompts"], task["generalization"]))
+        self.assertIn("星湖街", task["location"])
 
     def test_dagger_requires_resolved_prompt_and_cached_checkpoint(self):
         invalid = self.client.post(self.base, json=self.payload(mode="DAGGER"))

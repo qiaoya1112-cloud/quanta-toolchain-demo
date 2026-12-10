@@ -50,7 +50,11 @@ def collection_workbench_context():
         src = ('/static/post_training_collection/media/' + key + '.webm') if demo else safe_url(media or record.get(view + '_compressed_video_url') or record.get(view + '_video_url'))
         cameras.append(dict(key=key, label=label, src=src if record['upload'] == 'uploaded' else '',
                             poster='/static/post_training_collection/media/' + key + '.png' if demo else safe_url(poster or record.get(view + '_snapshot_url')), demo=demo))
-    return dict(recording_id=record['id'], recording_device=record.get('device', '—'),
+    instruction_id = record.get("agent_instruction_id")
+    agent_instruction = next((item for item in task.get("agent_instructions", [])
+                              if instruction_id and item["id"] == instruction_id), {})
+    references = [url for value in agent_instruction.get("references", []) if (url := safe_url(value))]
+    return dict(references=references, recording_id=record['id'], recording_device=record.get('device', '—'),
                 recording_collector=record.get('operator', '—'), source_task_id=task['id'],
                 source_task_name=task['name'], project=projects.get(task['project'], task['project']),
                 collection_command=(record.get('prompt') or {}).get('text') or task.get('description') or '—',
